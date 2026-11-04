@@ -9,10 +9,12 @@ Estructura Markdown esperada (la exige WRITE_RULES en agent.py):
     # Nombre
     línea de contacto
     ---
-    ## Sección
-    ### Cargo — Empresa
-    *Fechas | Ciudad*
-    - viñeta
+    # Sección
+    ## Mes AAAA – Mes AAAA: Empresa
+    **[Cargo]**
+    Descripción breve del rol
+    **Logros:**
+    - Reto → Acción → Resultado
     - **Categoría:** habilidad 1, habilidad 2     (se muestra como tabla de habilidades)
 """
 import re
@@ -20,38 +22,45 @@ from pathlib import Path
 
 import markdown
 
-ACCENT = "#1d4e89"   # color de acento (títulos y líneas). Cámbialo a tu gusto.
-INK = "#1b1f24"      # color del texto principal
-MUTED = "#5b6573"    # color de textos secundarios (fechas, contacto)
+ACCENT = "#000000"   # todo el texto y las líneas en negro
+INK = "#000000"      # color del texto principal
+MUTED = "#000000"    # color de textos secundarios (fechas, contacto)
 
 CSS = f"""
 @page {{ size: A4; margin: 13mm 16mm; }}
 * {{ box-sizing: border-box; }}
 body {{
   font-family: "Inter", "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  font-size: 9.6pt; line-height: 1.42; color: {INK}; margin: 0;
+  font-size: 9pt; line-height: 1.42; color: {INK}; margin: 0;
 }}
 @media screen {{ body {{ max-width: 820px; margin: 0 auto; padding: 28px 32px; }} }}
+h1, h2, h3, h4, h5, h6 {{ font-family: inherit; font-weight: 700; }}
 
 /* Nombre y contacto */
-h1 {{ font-size: 25pt; line-height: 1.1; margin: 0; letter-spacing: .01em; color: {ACCENT}; font-weight: 700; }}
+h1 {{ font-size: 18pt; line-height: 1.1; margin: 0; letter-spacing: .01em; color: {ACCENT}; font-weight: 700; }}
 h1 + p {{ margin: 5pt 0 0; font-size: 9pt; color: {MUTED}; }}
-hr {{ border: 0; border-top: 2.2pt solid {ACCENT}; margin: 9pt 0 2pt; }}
+hr {{ border: 0; border-top: .8pt solid {ACCENT}; margin: 9pt 0 2pt; }}
 
-/* Secciones */
+/* Títulos de sección tal como están en el Markdown (sin mayúsculas forzadas) */
 h2 {{
-  font-size: 10pt; text-transform: uppercase; letter-spacing: .14em; color: {ACCENT};
-  border-bottom: .8pt solid #c9d3e0; padding-bottom: 2.5pt; margin: 13pt 0 6pt; font-weight: 700;
+  font-size: 10pt; color: {ACCENT};
+  margin: 13pt 0 4pt; font-weight: 700;
   page-break-after: avoid;
 }}
-h2 + p {{ margin: 0; font-size: 10pt; }}
+h2 + p {{ margin: 0; font-size: 9pt; }}
 
-/* Cargo + fechas en la misma línea */
-.role {{ display: flex; justify-content: space-between; align-items: baseline; margin-top: 8pt; page-break-after: avoid; }}
-.role h3 {{ font-size: 10.4pt; margin: 0; font-weight: 700; flex: 1; }}
-.role .meta {{ font-size: 8.8pt; color: {MUTED}; white-space: nowrap; padding-left: 12pt; }}
-.sub {{ font-size: 8.8pt; color: {MUTED}; margin: 1pt 0 0; page-break-after: avoid; }}
-h3 {{ font-size: 10.4pt; margin: 8pt 0 0; }}
+/* Subtítulo en dos líneas, ambas en negrita y sin sangría izquierda */
+.entry {{ margin: 8pt 0 0; padding: 0; page-break-after: avoid; }}
+.entry-head, .entry-role {{
+  margin: 0; padding: 0; text-indent: 0;
+  font-size: 9pt; font-weight: 700; color: {INK};
+}}
+.entry-sub {{ margin: 1pt 0 0; font-size: 9pt; color: {MUTED}; font-style: italic; }}
+.sub {{ font-size: 9pt; color: {MUTED}; margin: 1pt 0 0; page-break-after: avoid; }}
+h3 {{ font-size: 9pt; margin: 8pt 0 0; font-weight: 700; }}
+
+/* Subtítulos en negrita: cargo, título académico, "Logros:" */
+p > strong:only-child {{ font-size: 9pt; }}
 
 /* Viñetas */
 ul {{ margin: 3pt 0 0; padding-left: 13pt; }}
@@ -65,6 +74,7 @@ ul.skills li strong {{ flex: 0 0 41mm; color: {ACCENT}; font-weight: 700; }}
 ul.skills li span {{ flex: 1; }}
 
 p {{ margin: 3pt 0; }}
+a {{ color: {INK}; }}
 em {{ font-style: italic; }}
 """
 
@@ -75,9 +85,9 @@ em {{ font-style: italic; }}
 # ----------------------------------------------------------------------------
 # Títulos de sección conocidos (inglés y español) -> tipo de sección.
 SECTION_TITLES = {
-    "summary": ["professional summary", "summary", "profile", "resumen profesional", "resumen", "perfil profesional", "perfil"],
+    "summary": ["professional summary", "professional profile", "about me", "about", "summary", "profile", "resumen profesional", "resumen", "perfil profesional", "perfil"],
     "achievements": ["selected achievements", "key achievements", "achievements", "highlights", "logros destacados", "logros"],
-    "skills": ["key skills", "skills", "technical skills", "core skills", "habilidades clave", "habilidades técnicas", "habilidades"],
+    "skills": ["key skills", "skills", "technical skills", "core skills", "skills & technologies", "tools & technologies", "technologies", "technology", "tech stack", "habilidades clave", "habilidades técnicas", "habilidades", "tecnologías", "tecnologias"],
     "experience": ["professional experience", "work experience", "experience", "experiencia profesional", "experiencia laboral", "experiencia"],
     "projects": ["personal projects", "projects", "proyectos personales", "proyectos"],
     "education": ["education", "educación", "educacion", "formación académica", "formación"],
@@ -88,9 +98,113 @@ _TITLE_TO_KIND = {t: k for k, ts in SECTION_TITLES.items() for t in ts}
 # Una línea con estas pistas se considera "fechas" (años, presente, proyectos puntuales...).
 _DATE_HINT = re.compile(r"(19|20)\d{2}|present|presente|actualidad|project-based|proyectos? puntuales|varias fechas", re.I)
 
+# Secciones que se fusionan dentro de Experiencia Laboral.
+_EXPERIENCE_HEADING = re.compile(
+    r"^(#{1,2})\s*(?:experiencia laboral|experiencia profesional|professional experience|work experience|experience)\s*$",
+    re.I | re.M)
+_PROJECTS_HEADING = re.compile(
+    r"^(#{1,2})\s*(?:proyectos personales|proyecto personal|personal projects|proyectos)\s*$",
+    re.I | re.M)
+# Encabezado de "logros" que algunos modelos ponen dentro de cada cargo.
+_ACHIEVEMENTS_HEADING = re.compile(
+    r"^#{2,6}\s*(logros?(?:\s+destacados)?|achievements|key achievements|selected achievements)\s*:?\s*$",
+    re.I,
+)
+# Encabezado de un cargo dentro de Experiencia: "## Octubre 2024 – 2026: EMPRESA".
+# Se aceptan "##" y "###" porque algunos modelos usan un nivel más.
+_ROLE_HEADING = re.compile(r"^#{2,3}\s+.*\b(?:19|20)\d{2}\b.*:")
+
 
 def _clean_title(line: str) -> str:
     return re.sub(r"^[#*\s]+|[*:\s]+$", "", line).strip().lower()
+
+
+def normalize_achievements(md_text: str) -> str:
+    """
+    Convierte el encabezado "## Logros" (o "## Key Achievements") que algunos
+    modelos escriben dentro de cada cargo en la línea en negrita "**Logros:**".
+
+    Solo actúa cuando ya se entró a una entrada de Experiencia (bajo un título
+    de cargo con fechas y dos puntos), para no tocar secciones legítimas como
+    "## Logros destacados" al inicio de un CV.
+    """
+    out, inside_role = [], False
+    for line in md_text.replace("\r\n", "\n").split("\n"):
+        s = line.strip()
+        m = _ACHIEVEMENTS_HEADING.match(s)
+        if m and inside_role:
+            label = m.group(1).strip()
+            out.append(f"**{label[0].upper()}{label[1:]}:**")
+            continue
+        if s.startswith("# "):
+            inside_role = False
+        elif s.startswith("##"):
+            inside_role = bool(_ROLE_HEADING.match(s))
+        out.append(line)
+    return "\n".join(out)
+
+
+def _next_heading(text: str, start: int, level: int) -> int:
+    """Posición del siguiente título de nivel igual o superior (o el final)."""
+    m = re.search(rf"^#{{1,{level}}}\s+\S", text[start:], re.M)
+    return start + m.start() if m else len(text)
+
+
+def _merge_projects_once(text: str) -> str:
+    """Mueve una sección de proyectos al final de Experiencia Laboral."""
+    m = _PROJECTS_HEADING.search(text)
+    if not m:
+        return text
+    level = len(m.group(1))
+    start, content_start = m.start(), m.end()
+    end = _next_heading(text, content_start, level)
+    block = re.sub(r"\s*---\s*$", "", text[content_start:end].strip("\n")).strip("\n")
+    if not block:
+        return text
+
+    # Quita la sección de proyectos y busca Experiencia Laboral.
+    without = (text[:start] + text[end:]).strip("\n") + "\n"
+    exp = _EXPERIENCE_HEADING.search(without)
+    if not exp:
+        return text
+    exp_start = exp.end()
+    exp_end = _next_heading(without, exp_start, len(exp.group(1)))
+    exp_body = without[exp_start:exp_end]
+
+    # Si hay una entrada de trabajo independiente, los proyectos van justo
+    # después de ella; si no, al final de Experiencia Laboral.
+    insert_at = exp_end
+    indep = re.search(
+        r"^###\s+.*(?:independiente|independent|freelance|proyecto personal|personal project).*$",
+        exp_body, re.I | re.M)
+    if indep:
+        nxt = re.search(r"^###\s+\S", exp_body[indep.end():], re.M)
+        insert_at = exp_start + (indep.end() + nxt.start() if nxt else len(exp_body))
+
+    before = without[:insert_at].rstrip()
+    after = without[insert_at:].lstrip("\n")
+
+    # Cada proyecto pasa a ser una entrada más de experiencia (###).
+    block = re.sub(r"^#{2,3}\s+", "### ", block, flags=re.M)
+    if before.endswith("---"):
+        before = before[:-3].rstrip()
+        sep = "\n\n---\n\n"
+    else:
+        sep = "\n\n"
+    return (before + "\n\n" + block + sep + after).strip("\n") + "\n"
+
+
+def merge_personal_projects(md_text: str) -> str:
+    """
+    Mueve las secciones de "Proyectos personales" dentro de Experiencia Laboral,
+    como una entrada más. Es idempotente y conserva el resto del CV.
+    """
+    text = md_text.replace("\r\n", "\n")
+    while True:
+        merged = _merge_projects_once(text)
+        if merged == text:
+            return merged
+        text = merged
 
 
 def normalize_markdown(md_text: str) -> str:
@@ -99,9 +213,10 @@ def normalize_markdown(md_text: str) -> str:
       - títulos conocidos ("Professional Summary", "Habilidades"...) -> "## Título"
       - línea de cargo + línea de fechas -> "### Cargo" + "*fechas*"
       - viñetas "Etiqueta: a, b" en Habilidades/Idiomas -> "- **Etiqueta:** a, b"
+      - "## Logros" dentro de un cargo -> "**Logros:**"
     Es idempotente: si el texto ya está bien estructurado, no lo cambia.
     """
-    lines = md_text.replace("\r\n", "\n").split("\n")
+    lines = normalize_achievements(md_text).replace("\r\n", "\n").split("\n")
     out, kind, i = [], None, 0
 
     def blank():
@@ -113,16 +228,31 @@ def normalize_markdown(md_text: str) -> str:
         nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
         if not s:
             blank(); i += 1; continue
-        # Cabecera (nombre, contacto, línea) se deja tal cual
-        if re.match(r"^#\s", s) or s == "---":
+        # Separador entre secciones: se deja tal cual.
+        if s == "---":
             blank(); out.append(s); blank(); i += 1; continue
-        # Título de sección (con o sin "##")
+        # "# ..." puede ser el nombre (h1) o un título de sección. Si el texto es
+        # una sección conocida, se baja a "##" para que el diseño la trate como
+        # título de sección y no como el nombre.
+        if re.match(r"^#\s", s):
+            key = _clean_title(s)
+            if key in _TITLE_TO_KIND:
+                kind = _TITLE_TO_KIND[key]
+                blank(); out.append("## " + s[2:].strip()); blank(); i += 1; continue
+            blank(); out.append(s); blank(); i += 1; continue
+        # Título de sección (con o sin "##"). Una etiqueta en negrita como
+        # "**Logros:**" es parte del cargo, no un título de sección.
         key = _clean_title(s)
-        if not s.startswith("-") and len(s) < 60 and (key in _TITLE_TO_KIND):
+        bold_label = (s.startswith("**") and _TITLE_TO_KIND.get(key) == "achievements")
+        if not s.startswith("-") and not bold_label and len(s) < 60 and (key in _TITLE_TO_KIND):
             kind = _TITLE_TO_KIND[key]
             blank(); out.append("## " + re.sub(r"^[#*\s]+|[*:\s]+$", "", s)); blank(); i += 1; continue
+        # Un cargo con fechas ("## Octubre 2024 – 2026: EMPRESA") es un subtítulo:
+        # se pasa a "###" para que quede por debajo de los títulos de sección.
         if s.startswith("## "):
             kind = _TITLE_TO_KIND.get(_clean_title(s))
+            if kind is None and _ROLE_HEADING.match(s):
+                s = "### " + s[3:].strip()
             blank(); out.append(s); blank(); i += 1; continue
         # "### Cargo" ya marcado: asegurar que la línea siguiente de fechas quede en cursiva
         if s.startswith("### "):
@@ -147,7 +277,8 @@ def normalize_markdown(md_text: str) -> str:
                 blank()
             out.append("- " + text); i += 1; continue
         out.append(s); i += 1
-    return "\n".join(out).strip() + "\n"
+    normalized = "\n".join(out).strip() + "\n"
+    return merge_personal_projects(normalized)
 
 
 def _style_skills(html: str) -> str:
@@ -168,18 +299,70 @@ def _style_skills(html: str) -> str:
 def md_to_html(md_text: str, title: str = "CV") -> str:
     """Markdown -> HTML completo con estilos incrustados (un solo archivo)."""
     body = markdown.markdown(normalize_markdown(md_text), extensions=["sane_lists"])
-    # "### Cargo" seguido de "*fechas*"  ->  fila con cargo a la izquierda y fechas a la derecha
-    def _role(m):
-        """Título a la izquierda, SOLO la fecha a la derecha; el resto (ciudad, distinción,
-        tecnologías) va debajo en una línea gris a ancho completo."""
-        title, meta = m.group(1), m.group(2)
-        parts = [p.strip() for p in meta.split("|")]
-        date = parts[0] if (_DATE_HINT.search(parts[0]) and len(parts[0]) <= 40) else ""
-        rest = [p for p in (parts[1:] if date else parts) if p]
-        sub = f'<div class="sub">{" | ".join(rest)}</div>' if rest else ""
-        return f'<div class="role"><h3>{title}</h3><span class="meta">{date}</span></div>{sub}'
 
-    body = re.sub(r"<h3>(.*?)</h3>\s*<p><em>(.*?)</em></p>", _role, body, flags=re.S)
+    def _split_cargo_company(text: str) -> tuple[str, str]:
+        """Separa 'Cargo — Empresa' en (cargo, empresa)."""
+        parts = re.split(r"\s+[—–-]\s+", text, maxsplit=1)
+        if len(parts) == 2:
+            return parts[0].strip(), parts[1].strip()
+        return "", text.strip()
+
+    def _entry_parts(heading: str, cargo: str | None, meta: str | None):
+        """
+        Extrae (fechas, empresa, cargo, sub) de un encabezado de experiencia,
+        aceptando el formato nuevo ("Fechas: Empresa" + "**Cargo**") y el
+        antiguo ("Cargo — Empresa" + "*Fechas | Ciudad*").
+        """
+        heading = heading.strip()
+        if ":" in heading:
+            left, right = heading.split(":", 1)
+            if _DATE_HINT.search(left):
+                return left.strip(), right.strip(), (cargo or "").strip(), ""
+
+        if meta:
+            parts = [p.strip() for p in meta.split("|")]
+            if parts and _DATE_HINT.search(parts[0]):
+                cargo2, company = _split_cargo_company(heading)
+                if not cargo2:                       # sin separador: todo es el cargo
+                    cargo2, company = heading, ""
+                return parts[0], company, cargo2, ""
+            return "", heading, "", meta.strip()     # proyecto sin fechas: meta como subtítulo
+
+        return "", heading, (cargo or "").strip(), ""
+
+    def _entry_html(heading: str, cargo: str | None = None, meta: str | None = None) -> str:
+        """Genera el subtítulo en dos líneas: fechas + empresa / cargo."""
+        dates, company, role, sub = _entry_parts(heading, cargo, meta)
+        first = f"{dates}: {company}" if dates and company else " ".join(
+            x for x in (dates, company) if x).strip()
+        html = ['<div class="entry">']
+        if first:
+            html.append(f'<p class="entry-head"><strong>{first}</strong></p>')
+        if role:
+            html.append(f'<p class="entry-role"><strong>{role}</strong></p>')
+        if sub:
+            html.append(f'<p class="entry-sub">{sub}</p>')
+        html.append("</div>")
+        return "".join(html)
+
+    def _replace_dated_cargo(m):
+        heading = m.group(1).strip()
+        if ":" not in heading or not _DATE_HINT.search(heading.split(":", 1)[0]):
+            return m.group(0)
+        return _entry_html(heading, cargo=m.group(2))
+
+    def _replace_dated_meta(m):
+        heading, meta = m.group(1).strip(), m.group(2).strip()
+        first = meta.split("|", 1)[0]
+        if not (_DATE_HINT.search(first) or _DATE_HINT.search(heading.split(":", 1)[0])):
+            return m.group(0)
+        return _entry_html(heading, meta=meta)
+
+    body = re.sub(r"<h3>(.*?)</h3>\s*<p><strong>(.*?)</strong></p>",
+                  _replace_dated_cargo, body, flags=re.S)
+    body = re.sub(r"<h3>(.*?)</h3>\s*<p><em>(.*?)</em></p>",
+                  _replace_dated_meta, body, flags=re.S)
+    body = re.sub(r"<h3>(.*?)</h3>", lambda m: _entry_html(m.group(1)), body, flags=re.S)
     body = _style_skills(body)
     return (
         f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{title}</title>'

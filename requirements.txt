@@ -1,6 +1,9 @@
 langchain-core
 langgraph
 langchain-google-genai
+langchain-mistralai
+langchain-anthropic
+langchain-openai
 langchain-ollama
 requests>=2.28.0
 beautifulsoup4>=4.11.0

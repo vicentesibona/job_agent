@@ -1,8 +1,20 @@
 # Entorno virtual y secretos
 venv/
-.venv*
-.env*
 env/
+.venv*
+.env
+.env.*
+!.env.example
+contacto.secret.json
+contacto*.json
+*secret*.json
+credentials*.json
+secrets*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.token
 
 # Python
 __pycache__/
@@ -17,7 +29,7 @@ __pycache__/
 *.sqlite
 *.sqlite3
 *.csv
-*.json
+empleos*.json
 
 # Logs, temporales y bloqueos
 *.log

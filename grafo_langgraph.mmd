@@ -1,0 +1,27 @@
+---
+title: Grafo LangGraph del agente (agent.py) — redactor Nemotron Ultra 550B (OpenRouter, gratis) · auditor Gemini
+config:
+  flowchart:
+    curve: basis
+    nodeSpacing: 50
+    rankSpacing: 70
+    wrap: false
+---
+flowchart LR
+    __start__(["START"])
+    analizar_oferta["analizar_oferta<br/>Redactor (Nemotron Ultra 550B · OpenRouter)<br/>Analiza la oferta: requisitos,<br/>palabras clave ATS y responsabilidades"]
+    redactar_cv["redactar_cv<br/>Redactor (Nemotron Ultra 550B · OpenRouter)<br/>Redacta el CV usando solo<br/>el CV base + el análisis"]
+    revisar["revisar<br/>Auditor (Gemini)<br/>Auditoría de veracidad:<br/>reglas por código + auditor LLM"]
+    __end__(["END"])
+    __start__ --> analizar_oferta
+    analizar_oferta --> redactar_cv
+    redactar_cv --> revisar
+    revisar -.->|sin problemas<br/>o sin reintentos| __end__
+    revisar -.->|hay problemas<br/>y quedan reintentos| redactar_cv
+    class __start__ first
+    class __end__ last
+
+    classDef default fill:#eef2ff,stroke:#4f46e5,stroke-width:2px,color:#1e1b4b
+    classDef first fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef last fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#450a0a
+

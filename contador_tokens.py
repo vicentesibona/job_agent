@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-CONTADOR DE TOKENS DE OLLAMA
-============================
+CONTADOR DE TOKENS DEL LLM
+==========================
 
 Qué hace, en una frase:
     Mide cuántos tokens (entrada/salida) consume cada llamada al LLM mientras
     corre `agent.py`, sin modificar `agent.py` ni un solo carácter de él.
+    Sirve para cualquier proveedor (Gemini, Mistral, Claude u Ollama) y
+    registra por separado los modelos del redactor y del auditor.
 
 Cómo funciona:
     Importa `agent` como módulo y "envuelve" dos funciones suyas:
@@ -15,10 +17,12 @@ Cómo funciona:
                                corresponde cada llamada.
     Después ejecuta `agent.main()` igual que si lo hubieras lanzado a mano.
 
-Uso:
-    python contador_tokens.py --provider ollama --model gemma4:12b \
+Uso (acepta los mismos flags que agent.py):
+    python contador_tokens.py --preset cheap \
         --db empleos_santiago.db --table empleos \
         --id-col identificador --title-col empleo --out output
+
+    python contador_tokens.py --preset local --num-ctx 32768 --db ...
 
     python contador_tokens.py --reporte          # resumen de todas las corridas
     python contador_tokens.py --reporte --html    # abre el resumen en el navegador
@@ -49,7 +53,8 @@ class ContadorTokens:
     """Acumula el uso de tokens por oferta."""
 
     def __init__(self):
-        self.model = "?"
+        # Modelos usados (normalmente dos: redactor y auditor), sin duplicados.
+        self.models: list[str] = []
         self.llm_calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
@@ -57,6 +62,11 @@ class ContadorTokens:
         self.per_job: dict[str, dict] = {}
         self.current_job: str = "(sin oferta)"
         self.current_file: str = ""
+
+    def add_model(self, name: str) -> None:
+        """Registra un modelo distinto, conservando el orden de aparición."""
+        if name and name not in self.models:
+            self.models.append(name)
 
     # -- registro de una llamada al LLM -------------------------------------
     def record(self, resp) -> None:
@@ -85,7 +95,7 @@ class ContadorTokens:
     # -- resumen ------------------------------------------------------------
     def summary(self) -> dict:
         return {
-            "model": self.model,
+            "model": " + ".join(self.models) if self.models else "?",
             "llm_calls": self.llm_calls,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
@@ -99,7 +109,7 @@ class ContadorTokens:
         print("\n" + "=" * 72)
         print("📊 RESUMEN DE TOKENS")
         print("=" * 72)
-        print(f"Modelo        : {s['model']}")
+        print(f"Modelo(s)     : {s['model']}")
         print(f"Llamadas LLM  : {s['llm_calls']}")
         print(f"Tokens entrada: {s['input_tokens']:,}")
         print(f"Tokens salida : {s['output_tokens']:,}")
@@ -127,7 +137,7 @@ class LLMConContador:
         self._contador = contador
         meta = getattr(inner, "model", None) or getattr(inner, "model_name", None)
         if meta:
-            contador.model = str(meta)
+            contador.add_model(str(meta))
 
     def invoke(self, *args, **kwargs):
         resp = self._inner.invoke(*args, **kwargs)
