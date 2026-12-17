@@ -33,7 +33,10 @@ import re
 import socket
 import sqlite3
 import sys
+import threading
+import unicodedata
 import webbrowser
+from datetime import datetime
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -58,13 +61,35 @@ def weasyprint_available() -> bool:
     except Exception:
         return False
 
+
+def cv_pdf_filename(title: str, company: str = "", fallback: str = "CV") -> str:
+    """Nombre del PDF: "cargo-empresa.pdf" (con fallback si render no está)."""
+    if cv_render is not None and hasattr(cv_render, "pdf_filename"):
+        return cv_render.pdf_filename(title, company, fallback)
+    raw = "-".join(
+        str(v).strip() for v in (title, company) if v and str(v).strip()
+    )
+    clean = (
+        unicodedata.normalize("NFKD", raw)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    clean = re.sub(r"[^A-Za-z0-9]+", "-", clean).strip("-")
+    return f"{clean or fallback}.pdf"
+
 # ----------------------------------------------------------------------------
 # CONFIGURACIÓN POR DEFECTO
 # ----------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DB = BASE_DIR / "empleos_santiago.db"
 DEFAULT_OUT = BASE_DIR / "output"
+DEFAULT_APPS = BASE_DIR / "postulaciones.json"
 WEB_DIR = BASE_DIR / "web"
+
+# El estado de postulación se guarda en un JSON aparte para no escribir en la
+# base que actualiza el scraper. El lock evita perder cambios si llegan dos
+# clics al mismo tiempo (el servidor es multihilo).
+APPLICATIONS_LOCK = threading.Lock()
 
 # Tabla y columnas de la BD (las mismas que usa linkedin_scraper.py).
 TABLE = "empleos"
@@ -163,6 +188,46 @@ def fetch_job(db_path: Path, job_id: str) -> dict | None:
     return dict(row) if row else None
 
 
+def read_applications(path: Path) -> dict[str, dict]:
+    """
+    Lee el archivo de postulaciones y devuelve solo las ofertas marcadas.
+
+    Formato actual: {"<id>": {"applied": true, "applied_at": "..."}}.
+    También acepta el formato antiguo {"<id>": true}.
+    """
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+
+    result: dict[str, dict] = {}
+    for job_id, value in data.items():
+        if isinstance(value, dict):
+            applied = bool(value.get("applied", value.get("postulado", False)))
+            applied_at = str(value.get("applied_at") or value.get("fecha") or "")
+        else:
+            applied = bool(value)
+            applied_at = ""
+        if applied:
+            result[str(job_id)] = {"applied": True, "applied_at": applied_at}
+    return result
+
+
+def write_applications(path: Path, applications: dict[str, dict]) -> None:
+    """Guarda el estado de postulación de forma atómica (temporal + replace)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        json.dumps(applications, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(tmp, path)
+
+
 def scan_output(out_dir: Path) -> dict[str, list[dict]]:
     """
     Escanea la carpeta `output/` y agrupa los CVs por identificador de empleo.
@@ -229,6 +294,7 @@ class JobAppHandler(BaseHTTPRequestHandler):
     # Inyectado por main()
     db_path: Path = DEFAULT_DB
     out_dir: Path = DEFAULT_OUT
+    apps_path: Path = DEFAULT_APPS
     web_dir: Path = WEB_DIR
 
     # -- utilidades ---------------------------------------------------------
@@ -287,15 +353,40 @@ class JobAppHandler(BaseHTTPRequestHandler):
 
         self._send_error_json("Ruta no encontrada", 404)
 
+    def do_POST(self):
+        """Marca o desmarca una oferta como postulada."""
+        parsed = urlparse(self.path)
+        route = unquote(parsed.path)
+
+        try:
+            if route == "/api/apply":
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = 0
+                if length <= 0 or length > 1_000_000:
+                    return self._send_error_json("Cuerpo inválido", 400)
+                try:
+                    payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    return self._send_error_json("JSON inválido", 400)
+                return self._api_apply(payload)
+        except Exception as e:
+            return self._send_error_json(f"Error interno: {e}", 500)
+
+        self._send_error_json("Ruta no encontrada", 404)
+
     # -- endpoints ----------------------------------------------------------
     def _api_jobs(self, query: dict):
-        """GET /api/jobs?q=texto&only_cv=1 -> lista de ofertas + estado de CV."""
+        """GET /api/jobs?q=texto&only_cv=1&sort=fecha_desc -> lista de ofertas."""
         jobs = fetch_jobs(self.db_path)
         cv_index = scan_output(self.out_dir)
         token_stats = load_token_stats()
+        applications = read_applications(self.apps_path)
 
         q = (query.get("q", [""])[0] or "").strip().lower()
         only_cv = query.get("only_cv", ["0"])[0] in ("1", "true", "yes")
+        sort = (query.get("sort", ["fecha_desc"])[0] or "fecha_desc").strip().lower()
 
         summaries = []
         for job in jobs:
@@ -304,8 +395,11 @@ class JobAppHandler(BaseHTTPRequestHandler):
             if only_cv and not cvs:
                 continue
             s = build_job_summary(job, cvs)
-            tok = token_stats.get(str(job.get(COL_ID) or ""))
+            tok = token_stats.get(job_id)
             s["tokens"] = tok["total"] if tok else 0
+            application = applications.get(job_id)
+            s["applied"] = bool(application)
+            s["applied_at"] = (application or {}).get("applied_at", "")
             if q:
                 haystack = " ".join(
                     str(s.get(k) or "") for k in ("id", "title", "company", "location")
@@ -314,7 +408,17 @@ class JobAppHandler(BaseHTTPRequestHandler):
                     continue
             summaries.append(s)
 
-        summaries.sort(key=lambda s: (s.get("date") or "", s.get("id") or ""), reverse=True)
+        if sort == "fecha_asc":
+            # Más antiguas primero; las ofertas sin fecha quedan al final.
+            summaries.sort(
+                key=lambda s: (not bool(s.get("date")), s.get("date") or "", s.get("id") or "")
+            )
+        else:
+            # "fecha_desc" (por defecto): más recientes primero.
+            summaries.sort(
+                key=lambda s: (bool(s.get("date")), s.get("date") or "", s.get("id") or ""),
+                reverse=True,
+            )
 
         return self._send_json(
             {
@@ -325,9 +429,50 @@ class JobAppHandler(BaseHTTPRequestHandler):
                     "sin_cv": sum(1 for j in jobs if not cv_index.get(str(j.get(COL_ID) or ""))),
                     "archivos_cv": sum(len(v) for v in cv_index.values()),
                     "tokens_total": sum(t.get("total", 0) for t in token_stats.values()),
+                    "postuladas": sum(
+                        1 for j in jobs
+                        if applications.get(str(j.get(COL_ID) or ""))
+                    ),
                 },
                 "db": str(self.db_path),
                 "output": str(self.out_dir),
+                "applications": str(self.apps_path),
+            }
+        )
+
+    def _api_apply(self, payload: dict):
+        """POST /api/apply {"id": "...", "applied": true|false}."""
+        job_id = str(payload.get("id") or "").strip()
+        if not job_id:
+            return self._send_error_json("Falta el id de la oferta", 400)
+        if not fetch_job(self.db_path, job_id):
+            return self._send_error_json(f"No existe la oferta con id {job_id}", 404)
+
+        applied = payload.get("applied")
+        if isinstance(applied, str):
+            applied = applied.strip().lower() in ("1", "true", "yes", "si", "sí", "on")
+        else:
+            applied = bool(applied)
+
+        with APPLICATIONS_LOCK:
+            applications = read_applications(self.apps_path)
+            if applied:
+                record = {
+                    "applied": True,
+                    "applied_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                }
+                applications[job_id] = record
+            else:
+                record = None
+                applications.pop(job_id, None)
+            write_applications(self.apps_path, applications)
+
+        return self._send_json(
+            {
+                "ok": True,
+                "id": job_id,
+                "applied": applied,
+                "applied_at": (record or {}).get("applied_at", ""),
             }
         )
 
@@ -339,6 +484,8 @@ class JobAppHandler(BaseHTTPRequestHandler):
 
         cv_index = scan_output(self.out_dir)
         cvs = cv_index.get(job_id, [])
+        applications = read_applications(self.apps_path)
+        application = applications.get(job_id)
 
         meta = [{"label": label, "value": job.get(col)} for label, col in META_FIELDS]
         meta = [m for m in meta if m["value"] not in (None, "", [])]
@@ -363,6 +510,8 @@ class JobAppHandler(BaseHTTPRequestHandler):
                 "sections": sections,
                 "cvs": cvs,
                 "tokens": job_tokens,
+                "applied": bool(application),
+                "applied_at": (application or {}).get("applied_at", ""),
                 "can_pdf": weasyprint_available(),
                 "renderer": "render.py" if cv_render is not None else "md2html",
             }
@@ -414,7 +563,7 @@ class JobAppHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(pdf)))
                 self.send_header(
                     "Content-Disposition",
-                    f'attachment; filename="{path.stem}.pdf"',
+                    f'attachment; filename="{self._pdf_filename(job_id)}"',
                 )
                 self.end_headers()
                 self.wfile.write(pdf)
@@ -452,7 +601,7 @@ class JobAppHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(pdf)))
                 self.send_header(
                     "Content-Disposition",
-                    f'attachment; filename="{path.stem}.pdf"',
+                    f'attachment; filename="{self._pdf_filename(job_id)}"',
                 )
                 self.end_headers()
                 self.wfile.write(pdf)
@@ -534,6 +683,17 @@ class JobAppHandler(BaseHTTPRequestHandler):
         except Exception:
             return None
 
+    def _pdf_filename(self, job_id: str) -> str:
+        """Nombre de descarga del PDF: cargo-empresa.pdf."""
+        job = fetch_job(self.db_path, job_id)
+        if not job:
+            return f"cv_{job_id}.pdf"
+        return cv_pdf_filename(
+            job.get(COL_TITLE) or f"cv_{job_id}",
+            job.get(COL_COMPANY) or "",
+            fallback=f"cv_{job_id}",
+        )
+
     def _cv_title(self, target: dict) -> str:
         """Título del documento HTML: el slug del nombre del archivo, limpio."""
         slug = (target.get("slug") or "").strip()
@@ -585,6 +745,9 @@ def main():
     p = argparse.ArgumentParser(description="App web para revisar ofertas vs CVs generados.")
     p.add_argument("--db", default=str(DEFAULT_DB), help="Ruta de la base SQLite (empleos_santiago.db).")
     p.add_argument("--output", default=str(DEFAULT_OUT), help="Carpeta con los CVs generados (output/).")
+    p.add_argument("--applications", default="",
+                   help="Archivo JSON donde se guarda el tick de postuladas. "
+                        "Por defecto: postulaciones.json junto a la base de datos.")
     p.add_argument("--host", default="127.0.0.1", help="Host (usa 0.0.0.0 para exponer en la red local).")
     p.add_argument("--port", type=int, default=8000,
                    help="Puerto HTTP. Si está ocupado se usa el siguiente libre. Usa 0 para que el "
@@ -594,6 +757,10 @@ def main():
 
     db_path = Path(args.db).resolve()
     out_dir = Path(args.output).resolve()
+    apps_path = (
+        Path(args.applications).resolve() if args.applications
+        else db_path.parent / "postulaciones.json"
+    )
 
     if not db_path.exists():
         sys.exit(f"No existe la base de datos: {db_path}")
@@ -602,6 +769,7 @@ def main():
 
     JobAppHandler.db_path = db_path
     JobAppHandler.out_dir = out_dir
+    JobAppHandler.apps_path = apps_path
     JobAppHandler.web_dir = WEB_DIR
 
     jobs = fetch_jobs(db_path)
@@ -609,6 +777,7 @@ def main():
     print(f"Base de datos : {db_path}  ({len(jobs)} ofertas)")
     print(f"CVs generados : {out_dir}  ({sum(len(v) for v in cvs.values())} archivos, "
           f"{len(cvs)} ofertas con CV)")
+    print(f"Postulaciones : {apps_path}  ({len(read_applications(apps_path))} marcadas)")
 
     # Puerto: si el pedido está ocupado, se avisa y se toma el siguiente libre.
     port = pick_port(args.host, args.port)

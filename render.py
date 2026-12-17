@@ -18,6 +18,7 @@ Estructura Markdown esperada (la exige WRITE_RULES en agent.py):
     - **Categoría:** habilidad 1, habilidad 2     (se muestra como tabla de habilidades)
 """
 import re
+import unicodedata
 from pathlib import Path
 
 import markdown
@@ -380,6 +381,28 @@ def html_to_pdf(html: str, pdf_path: Path) -> None:
             "navegador -> Imprimir -> Guardar como PDF. Detalle: " + str(e)
         )
     HTML(string=html).write_pdf(str(pdf_path))
+
+
+def pdf_filename(title: str, company: str = "", fallback: str = "CV") -> str:
+    """
+    Devuelve el nombre de archivo para un PDF exportado: "cargo-empresa.pdf".
+
+    Limpia acentos, espacios y caracteres no válidos para que el nombre funcione
+    igual en Linux, macOS y Windows. Si no hay datos, usa `fallback`.
+    """
+    raw = "-".join(
+        str(value).strip()
+        for value in (title, company)
+        if value and str(value).strip()
+    )
+    ascii_name = (
+        unicodedata.normalize("NFKD", raw)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    clean = re.sub(r"[^A-Za-z0-9]+", "-", ascii_name).strip("-")
+    clean = re.sub(r"-{2,}", "-", clean)[:150].strip("-")
+    return f"{clean or fallback}.pdf"
 
 
 def render(md_text: str, base_path: Path, formats: set) -> list:

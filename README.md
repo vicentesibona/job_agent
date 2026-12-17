@@ -360,7 +360,9 @@ python app.py                 # también funciona con el Python del sistema
 ```
 
 - **Panel izquierdo**: lista de ofertas con búsqueda por cargo/empresa/id,
-  filtros "solo con CV" / "ocultar sin CV" y aviso `CV ✓` / `sin CV`.
+  filtros "solo con CV" / "ocultar sin CV", aviso `CV ✓` / `sin CV`, un tick
+  **postulé** por oferta (se guarda en `postulaciones.json`) y orden por fecha de
+  publicación (más recientes o más antiguas).
 - **Panel derecho**: dos columnas — *Oferta original* (empresa, ubicación,
   fechas, seniority, tipo de empleo, link; más responsabilidades, requisitos y
   descripción) y *CV generado* (Markdown renderizado, con el aviso del auditor
@@ -368,7 +370,7 @@ python app.py                 # también funciona con el Python del sistema
 - **Vistas del CV**: conmutador `Markdown` / `HTML`. La vista HTML usa el diseño
   de `render.py` (A4, una columna) y funciona con `.md` y `.docx`. Botones:
   *Abrir HTML ↗*, *Descargar HTML*, *PDF* (si WeasyPrint está instalado) y
-  *Original*.
+  *Original*. El PDF se descarga con el nombre `cargo-empresa.pdf`.
 - **Teclas**: `/` busca, `j`/`k` navegan entre ofertas, `Esc` sale de la búsqueda.
 - No modifica `agent.py` ni `linkedin_scraper.py`: solo los lee.
 - Si `render.py` o `markdown` no están disponibles, usa `md2html`, que solo
@@ -380,6 +382,7 @@ python app.py                 # también funciona con el Python del sistema
 | :--- | :--- | :--- |
 | `--db` | `empleos_santiago.db` | Base SQLite con la tabla `empleos`. |
 | `--output` | `output` | Carpeta con los CVs generados. |
+| `--applications` | `postulaciones.json` junto a la BD | Archivo donde se guarda el tick de ofertas postuladas. |
 | `--host` | `127.0.0.1` | `0.0.0.0` para exponer en la red local. |
 | `--port` | `8000` | Puerto HTTP (si está ocupado se usa el siguiente libre). |
 | `--open` | `False` | Abre el navegador automáticamente. |
@@ -390,6 +393,7 @@ python app.py                 # también funciona con el Python del sistema
 | :--- | :--- |
 | `GET /api/jobs?q=&only_cv=` | Lista de ofertas + estadísticas. |
 | `GET /api/job/<id>` | Oferta completa (metadatos, secciones, CVs, si hay PDF). |
+| `POST /api/apply` | Marca o desmarca una oferta como postulada (`{"id":"...","applied":true}`). |
 | `GET /api/cv/<id>/<archivo>` | El CV en texto crudo. |
 | `GET /api/cv/<id>/<archivo>?view=html` | El CV como documento HTML. |
 | `GET /api/cv/<id>/<archivo>?view=pdf` | El CV como PDF (requiere WeasyPrint). |
@@ -519,6 +523,7 @@ git archive --format=zip HEAD -o job_agent.zip
 | `cv_base.md` (sin datos sensibles) | `contacto.secret.json` |
 | `grafo_langgraph.png` / `.mmd` | `empleos*.db`, `empleos*.csv`, `empleos*.json` |
 | | `output/` (CVs generados) y `logs/` |
+| | `postulaciones.json` (estado de postulaciones) |
 
 Antes de hacer un commit, puedes comprobar que no se cuela nada sensible:
 

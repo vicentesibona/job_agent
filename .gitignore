@@ -30,6 +30,8 @@ __pycache__/
 *.sqlite3
 *.csv
 empleos*.json
+postulaciones.json
+postulaciones.json.tmp
 
 # Logs, temporales y bloqueos
 *.log

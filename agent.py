@@ -45,19 +45,16 @@ from langgraph.graph import END, START, StateGraph
 import render  # diseño HTML/PDF (archivo render.py)
 
 # ----------------------------------------------------------------------------
-# CABECERA DE CONTACTO (SECRETA)
+# CABECERA DE CONTACTO
 # ----------------------------------------------------------------------------
-# Los datos reales viven en "contacto.secret.json" (ignorado por Git porque
-# .gitignore excluye *.json). Se leen y se pegan al CV DESPUÉS de que el grafo
-# termina su revisión: el LLM nunca los ve ni los puede modificar.
-CONTACT_FILE = "contacto.secret.json"
-CONTACT_PLACEHOLDERS = {
-    "nombre": "[NOMBRE COMPLETO]",
-    "email": "[EMAIL]",
-    "telefono": "[TELÉFONO]",
-    "linkedin": "[LINKEDIN]",
-    "github": "[GITHUB / PORTAFOLIO]",
-}
+# Texto fijo que se pega al inicio de CADA CV. Lo editas tú a mano una sola vez.
+# El LLM nunca lo ve ni lo modifica: lo agrega el código al final (ver main()).
+CONTACT_HEADER = """# [NOMBRE COMPLETO]
+
+[EMAIL] | [TELÉFONO] | [CIUDAD, PAÍS] | [LINKEDIN] | [GITHUB / PORTAFOLIO]
+
+---
+"""
 
 # ----------------------------------------------------------------------------
 # PROMPTS (las instrucciones que se le dan al LLM en cada paso)
@@ -72,7 +69,7 @@ Lee la oferta de empleo y extrae, de forma concisa:
    Para cada herramienta o tecnología pedida, indica entre paréntesis su categoría
    (ej.: nube, BI, framework de deep learning, orquestación, base de datos).
 3. Requisitos deseables.
-4. Palabras clave exactas que un ATS buscaría (tal como aparecen en la oferta).
+4. Palabras clave exactas que un ATS buscaría (tal como aparecen en la oferta) junto con el nivel (basico, avanzado, experto o similares).
 5. Responsabilidades principales y qué problema de negocio resuelve el rol.
 6. Idioma de la oferta.
 Responde en lista breve, sin inventar nada que no esté en la oferta."""
@@ -112,14 +109,10 @@ CONTENIDO (que no se vea plano)
   comunicación de resultados), solo si el CV base lo dice. (3) Qué rol buscas, alineado
   con el cargo de la oferta. Sin frases vacías como "apasionado", "orientado a resultados",
   "drive innovation".
-- Experiencia: cada viñeta debe narrar un logro con la estructura
-  Reto → Acción → Resultado (sin escribir esas etiquetas): (1) la situación o
-  problema de partida, (2) qué se hizo y con qué técnica o herramienta, y
-  (3) el resultado o impacto medible. Empieza con un verbo de acción fuerte y
-  usa 1-3 líneas. Los resultados deben ser concretos y verificables, no
-  genéricos. Más viñetas en los cargos más recientes o relevantes (hasta 4-5),
-  menos en los antiguos. Cada viñeta debe aportar algo distinto; evita repetir
-  la misma idea o verbos iguales seguidos.
+- Experiencia: viñetas con verbo de acción fuerte + qué se hizo + cómo (técnica o
+  herramienta) + resultado o impacto, en 1-3 líneas. Más viñetas en los cargos más
+  recientes o relevantes (hasta 4-5), menos en los antiguos. Cada viñeta debe aportar
+  algo distinto; evita repetir la misma idea o verbos iguales seguidos.
 - Mantén las cifras del CV base exactamente como están.
 - Ordena tecnologías y viñetas por relevancia para la oferta, lo más relevante primero.
 - El CV completo debe caber en ~2 páginas.
@@ -175,7 +168,7 @@ contenido, rellénalo con hechos del CV base):
 
 **Logros:**
 
-- [Reto → Acción → Resultado: situación, qué se hizo y cómo, impacto medible]
+- [verbo de acción + qué + cómo + resultado]
 
 ---
 
@@ -301,46 +294,13 @@ def normalize_provider(provider: str) -> str:
     return {"claude": "anthropic"}.get(provider, provider)
 
 
-# Aviso único si todavía se leen claves del antiguo archivo ".venv".
-_LEGACY_VENV_WARNED = False
-
-
-def _read_key_file(path: Path, names: tuple[str, ...]) -> str | None:
-    """
-    Lee una clave desde un archivo de texto con líneas `NOMBRE = "valor"`.
-
-    Acepta comentarios, líneas vacías, el prefijo `export` y variantes del
-    nombre como "MISTRAL_API-KEY" o "Mistral API Key". Devuelve None si el
-    archivo no existe o no contiene ninguna de las variables buscadas.
-    """
-    if not path.is_file():
-        return None
-    try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            if line.startswith("export "):
-                line = line[len("export "):].strip()
-            name, _, value = line.partition("=")
-            name = re.sub(r"[\s\-]+", "_", name.strip().upper())
-            if name in names:
-                value = value.strip().strip("'\"")
-                if value:
-                    return value
-    except OSError:
-        pass
-    return None
-
-
 def load_api_key(provider: str) -> str | None:
     """
     Busca la clave del proveedor indicado, en este orden:
         1. Variables de entorno propias de ese proveedor (ver PROVIDER_KEY_VARS).
-        2. Archivo ".env" del proyecto (ignorado por Git), con una línea tipo
-           MISTRAL_API_KEY = "...". Es la forma recomendada para uso local.
-        3. Archivo ".venv" del proyecto, solo por compatibilidad con versiones
-           anteriores. Se recomienda migrar esas claves a ".env".
+        2. Archivo ".venv" del proyecto (un simple archivo de texto con una
+           línea tipo  MISTRAL_API_KEY = "..."). Sirve para no tener que
+           exportar la clave en cada terminal.
 
     Parámetros:
         provider : "gemini", "mistral" o "anthropic". Ollama no usa clave.
@@ -348,8 +308,6 @@ def load_api_key(provider: str) -> str | None:
     Devuelve:
         La clave (str) o None si no se encuentra en ningún lado.
     """
-    global _LEGACY_VENV_WARNED
-
     provider = normalize_provider(provider)
     names = PROVIDER_KEY_VARS.get(provider)
     if not names:                       # ollama: modelo local, sin clave
@@ -360,115 +318,23 @@ def load_api_key(provider: str) -> str | None:
         if val:
             return val.strip()
 
-    base = Path(__file__).resolve().parent
-    # Formato recomendado: .env (está en .gitignore).
-    key = _read_key_file(base / ".env", names)
-    if key:
-        return key
-
-    # Compatibilidad: versiones anteriores guardaban las claves en un archivo
-    # llamado ".venv". Se mantiene la lectura, pero se avisa una sola vez.
-    key = _read_key_file(base / ".venv", names)
-    if key:
-        if not _LEGACY_VENV_WARNED:
-            _LEGACY_VENV_WARNED = True
-            print(
-                "⚠ Las claves se leyeron desde el archivo .venv. "
-                "Muévelas a .env (ignorado por Git); .venv quedará obsoleto.",
-                file=sys.stderr,
-            )
-        return key
+    key_file = Path(__file__).resolve().parent / ".venv"
+    if key_file.is_file():
+        try:
+            for line in key_file.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                name, _, value = line.partition("=")
+                # Tolera variantes como "MISTRAL_API-KEY" o "Mistral API Key".
+                name = re.sub(r"[\s\-]+", "_", name.strip().upper())
+                if name in names:
+                    value = value.strip().strip("'\"")
+                    if value:
+                        return value
+        except OSError:
+            pass
     return None
-
-
-def load_contact(path: str | Path) -> dict:
-    """
-    Lee los datos de contacto desde un JSON local (por defecto
-    "contacto.secret.json"). Ese archivo está ignorado por Git y NUNCA se
-    envía al LLM: solo se usa al final, después de la revisión.
-
-    Claves aceptadas: nombre/name, email/correo, telefono/teléfono/phone,
-    linkedin, github/portafolio y ciudad/city (opcional).
-    Devuelve un diccionario con las claves normalizadas y los valores no vacíos.
-    """
-    p = Path(path)
-    if not p.is_absolute() and not p.is_file():
-        p = Path(__file__).resolve().parent / p   # también busca junto a agent.py
-    if not p.is_file():
-        return {}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"⚠ No se pudo leer {p}: {e}")
-        return {}
-    if not isinstance(data, dict):
-        print(f"⚠ {p} debe contener un objeto JSON.")
-        return {}
-
-    aliases = {
-        "nombre": "nombre", "name": "nombre",
-        "email": "email", "correo": "email", "e-mail": "email",
-        "telefono": "telefono", "teléfono": "telefono", "phone": "telefono",
-        "linkedin": "linkedin", "linkedin url": "linkedin",
-        "github": "github", "github url": "github",
-        "portafolio": "github", "portfolio": "github",
-        "ciudad": "ciudad", "city": "ciudad", "ubicacion": "ciudad",
-    }
-    contact = {}
-    for key, value in data.items():
-        norm = re.sub(r"\s+", " ", str(key).strip().lower())
-        dest = aliases.get(norm)
-        if not dest:
-            continue
-        text = str(value).strip() if value is not None else ""
-        if text:
-            contact[dest] = text
-    return contact
-
-
-def _contact_url(value: str, kind: str) -> str:
-    """
-    Normaliza LinkedIn/GitHub a una URL absoluta. Acepta una URL completa,
-    un dominio (linkedin.com/in/usuario) o solo el usuario.
-    """
-    v = value.strip()
-    if not v:
-        return ""
-    if v.startswith(("http://", "https://")):
-        return v
-    if v.startswith("www.") or "linkedin.com" in v or "github.com" in v:
-        return "https://" + v.lstrip("/")
-    if kind == "linkedin":
-        if v.startswith("in/"):
-            return "https://www.linkedin.com/" + v
-        return "https://www.linkedin.com/in/" + v.lstrip("/")
-    return "https://github.com/" + v.lstrip("/")
-
-
-def _contact_link(value: str, kind: str) -> str:
-    """Devuelve un enlace Markdown [LinkedIn](url) o [GitHub](url)."""
-    url = _contact_url(value, kind)
-    if not url:
-        return ""
-    label = "LinkedIn" if kind == "linkedin" else "GitHub"
-    return f"[{label}]({url})"
-
-
-def build_contact_header(contact: dict) -> str:
-    """
-    Construye la cabecera final del CV con los datos de contacto.
-    Se llama después de graph.invoke(), así que el auditor ya terminó y el
-    LLM no vio estos datos en ningún momento.
-    """
-    c = {**CONTACT_PLACEHOLDERS, **contact}
-    linkedin = _contact_link(contact.get("linkedin", ""), "linkedin") or CONTACT_PLACEHOLDERS["linkedin"]
-    github = _contact_link(contact.get("github", ""), "github") or CONTACT_PLACEHOLDERS["github"]
-    parts = [c.get("email", ""), c.get("telefono", "")]
-    if c.get("ciudad"):
-        parts.append(c["ciudad"])
-    parts += [linkedin, github]
-    line = " | ".join(p for p in parts if p)
-    return f"# {c.get('nombre', '')}\n\n{line}\n\n---\n"
 
 
 def build_llm(provider: str, model: str | None, temperature: float,
@@ -517,7 +383,7 @@ def build_llm(provider: str, model: str | None, temperature: float,
         api_key = load_api_key(provider)
         if not api_key:
             sys.exit("No se encontró la clave de OpenRouter: define OPENROUTER_API_KEY "
-                     "o escríbela en el archivo .env (copia .env.example).")
+                     "o ponla en el archivo .venv.")
         # Claude 5.x rechaza "temperature"; se omite solo para esos modelos.
         temp = None if model.startswith(("anthropic/", "claude")) else temperature
         return ChatOpenAI(
@@ -538,7 +404,7 @@ def build_llm(provider: str, model: str | None, temperature: float,
         api_key = load_api_key(provider)
         if not api_key:
             sys.exit("No se encontró la clave de Groq: define GROQ_API_KEY "
-                     "o escríbela en el archivo .env (copia .env.example).")
+                     "o ponla en el archivo .venv.")
         return ChatOpenAI(
             model=model,
             api_key=api_key,
@@ -553,11 +419,11 @@ def build_llm(provider: str, model: str | None, temperature: float,
         # un proveedor que no usas.
         from langchain_google_genai import ChatGoogleGenerativeAI
 
-        # La clave de la API se lee del entorno o del archivo .env, nunca del código.
+        # La clave de la API se lee del entorno o del archivo .venv, nunca del código.
         api_key = load_api_key(provider)
         if not api_key:
             sys.exit("No se encontró la clave de Gemini: define GOOGLE_API_KEY "
-                     "(o GEMINI_API_KEY) o escríbela en el archivo .env (copia .env.example).")
+                     "(o GEMINI_API_KEY) o ponla en el archivo .venv.")
         return ChatGoogleGenerativeAI(
             model=model, temperature=temperature, api_key=api_key
         )
@@ -568,7 +434,7 @@ def build_llm(provider: str, model: str | None, temperature: float,
         api_key = load_api_key(provider)
         if not api_key:
             sys.exit("No se encontró la clave de Mistral: define MISTRAL_API_KEY "
-                     "o escríbela en el archivo .env (copia .env.example).")
+                     "o ponla en el archivo .venv.")
         # max_tokens: un CV ocupa ~1-2k tokens; 4096 deja margen sin disparar coste.
         return ChatMistralAI(
             model=model, temperature=temperature, api_key=api_key,
@@ -581,7 +447,7 @@ def build_llm(provider: str, model: str | None, temperature: float,
         api_key = load_api_key(provider)
         if not api_key:
             sys.exit("No se encontró la clave de Claude: define ANTHROPIC_API_KEY "
-                     "(o CLAUDE_API_KEY) o escríbela en el archivo .env (copia .env.example).")
+                     "(o CLAUDE_API_KEY) o ponla en el archivo .venv.")
         # max_tokens explícito: el valor por defecto (1024) cortaría el CV.
         # Ojo: los Claude 5.x (p. ej. claude-haiku-5-5) rechazan "temperature"
         # (usan el parámetro "effort"), así que no se lo enviamos.
@@ -681,24 +547,25 @@ LEVEL_RE = re.compile(
 PCT_RE = re.compile(r"\d+(?:[.,]\d+)?\s?%")
 
 # Perfil Profesional: ~200 palabras con ±15% de margen (170-230).
-PROFILE_TARGET_WORDS = 200
+PROFILE_TARGET_WORDS = 170
 PROFILE_WORD_TOLERANCE = 0.15
 
-# Encabezados de sección que se revisan (español e inglés, con variantes).
+# Encabezados de sección que se revisan (español e inglés).
 _PROFILE_HEADING_RE = re.compile(
-    r"^(#{1,2})\s*.*\b(?:perfil|resumen|profile|summary|about)\b.*$",
+    r"^(#{1,2})\s*(?:perfil profesional|resumen profesional|professional summary|profile|summary)\s*$",
     re.I | re.M)
 _EXPERIENCE_HEADING_RE = re.compile(
-    r"^(#{1,2})\s*.*\b(?:experiencia|experience)\b.*$",
+    r"^(#{1,2})\s*(?:experiencia laboral|experiencia profesional|professional experience|work experience|experience)\s*$",
     re.I | re.M)
 _TECH_HEADING_RE = re.compile(
-    r"^(#{1,2})\s*.*\b(?:tecnolog\w*|habilidad\w*|herramienta\w*|skill\w*|tech\w*)\b.*$",
+    r"^(#{1,2})\s*(?:tecnologías|tecnologias|habilidades(?:\s+(?:clave|técnicas|tecnicas))?"
+    r"|competencias|(?:key|technical|core)\s+skills|skills)\s*$",
     re.I | re.M)
 _EDUCATION_HEADING_RE = re.compile(
-    r"^(#{1,2})\s*.*\b(?:formaci[oó]n|educaci[oó]n|education)\b.*$",
+    r"^(#{1,2})\s*(?:formación académica|formacion academica|formación|formacion|educación|educacion|education)\s*$",
     re.I | re.M)
 _LANGUAGES_HEADING_RE = re.compile(
-    r"^(#{1,2})\s*.*\b(?:idiomas?|languages?)\b.*$", re.I | re.M)
+    r"^(#{1,2})\s*(?:idiomas|languages)\s*$", re.I | re.M)
 
 # Meses en español e inglés, completos y abreviados, para leer las fechas de cada cargo.
 _MONTHS = {
@@ -899,9 +766,9 @@ def build_graph(writer_llm, reviewer_llm, max_revisions: int):
 
     Se usan DOS modelos distintos (ambos creados con build_llm):
         writer_llm   -> REDACTOR: analiza la oferta y escribe el CV.
-                        Por defecto, Nemotron Ultra 550B vía OpenRouter (gratis).
+                        Por defecto, Gemini Lite (barato y rápido).
         reviewer_llm -> AUDITOR: revisa que el CV no invente nada.
-                        Por defecto, Gemini 3.5 Flash Lite.
+                        Por defecto, Mistral Small (buen JSON y bajo coste).
 
     Parámetros:
         writer_llm    : modelo que usan los nodos analizar_oferta y redactar_cv.
@@ -962,12 +829,11 @@ entrevista sin faltar jamás a la verdad.
                 + f"\n\n=== BORRADOR ANTERIOR ===\n{state['cv_body']}\n"
             )
         # El LLM (sobre todo los modelos locales o gratuitos) a veces devuelve una
-        # respuesta vacía, truncada o su razonamiento interno en vez del CV.
-        # Se reintenta hasta 4 veces y, si aun así no hay un CV con la estructura
-        # esperada, se conserva el borrador anterior (si existe) en vez de
-        # guardar un archivo inválido.
+        # respuesta vacía o su razonamiento interno en vez del CV. Se reintenta y,
+        # si aun así no hay un CV con la estructura esperada, se conserva el
+        # borrador anterior (si existe) en vez de guardar un archivo inválido.
         body = ""
-        for _ in range(4):
+        for _ in range(2):
             resp = writer_llm.invoke([SystemMessage(content=system), HumanMessage(content=user)])
             candidate = strip_fences(msg_text(resp))
             if candidate.strip():
@@ -1229,10 +1095,6 @@ def main():
     # Entradas
     p.add_argument("--cv", default="cv_base.md",
                    help="Archivo con tu experiencia real (fuente de verdad del agente).")
-    p.add_argument("--contact", default=CONTACT_FILE,
-                   help="JSON local con tus datos de contacto (nombre, email, teléfono, "
-                        "LinkedIn, GitHub). Se agrega al CV después de la revisión y "
-                        "nunca se envía al LLM. Por defecto: contacto.secret.json.")
     p.add_argument("--db", required=True,
                    help="OBLIGATORIO. Ruta a la base SQLite con las ofertas.")
     p.add_argument("--table", default="jobs",
@@ -1275,14 +1137,6 @@ def main():
     formats = {f.strip().lower() for f in args.formats.split(",") if f.strip()}
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)   # crea la carpeta de salida si no existe
-
-    # Datos de contacto: se leen ahora, pero solo se usan al final del CV,
-    # después de que el grafo termina su revisión (el LLM nunca los ve).
-    contact = load_contact(args.contact)
-    if contact:
-        print(f"Contacto : cargado desde {args.contact}")
-    else:
-        print(f"Contacto : no se encontró {args.contact}; se usarán placeholders.")
 
     # Resuelve qué modelo redacta y cuál audita (flags > preset > por defecto).
     cfg = resolve_llm_configs(args)
@@ -1338,9 +1192,7 @@ def main():
             body = render.normalize_achievements(result["cv_body"])
 
             # Cabecera de contacto (fija) + cuerpo generado por el LLM.
-            # La cabecera se agrega AQUÍ, después de graph.invoke() (que incluye
-            # la revisión). El LLM no vio estos datos en ningún momento.
-            content = build_contact_header(contact) + "\n" + body + "\n"
+            content = CONTACT_HEADER + "\n" + body + "\n"
 
             # Si tras los reintentos el auditor aún ve problemas, se deja un
             # comentario HTML al final del archivo para que lo revises a mano.

@@ -43,6 +43,12 @@
   #search:focus{border-color:var(--accent)}
   .filters{display:flex; gap:12px; align-items:center; margin-top:8px; font-size:12px; color:var(--dim)}
   .filters label{cursor:pointer; user-select:none}
+  #sort{
+    width:100%; margin-top:8px; padding:6px 8px; border-radius:6px;
+    border:1px solid var(--line); background:var(--panel2); color:var(--text);
+    font-size:12px; outline:none; cursor:pointer;
+  }
+  #sort:focus{border-color:var(--accent)}
   #job-list{overflow-y:auto; flex:1}
   .job{
     padding:10px 12px; border-bottom:1px solid var(--line); cursor:pointer;
@@ -50,9 +56,24 @@
   }
   .job:hover{background:var(--panel2)}
   .job.active{background:var(--panel2); border-left-color:var(--accent)}
+  .job.applied{border-left-color:var(--ok)}
   .job .t{font-weight:600; font-size:13px; line-height:1.35; margin-bottom:2px}
   .job .m{font-size:11.5px; color:var(--dim); display:flex; gap:6px; align-items:center; flex-wrap:wrap}
   .job .id{font-family:ui-monospace,monospace; color:var(--accent); opacity:.85}
+  .job .apply{
+    display:inline-flex; align-items:center; gap:4px; cursor:pointer;
+    color:var(--dim); font-size:11px; user-select:none;
+  }
+  .job .apply input{cursor:pointer; accent-color:var(--ok); margin:0}
+  .job .apply.on{color:var(--ok)}
+  .applied-toggle{
+    display:inline-flex; align-items:center; gap:6px; cursor:pointer; user-select:none;
+    font-size:11.5px; color:var(--dim); border:1px solid var(--line);
+    padding:4px 9px; border-radius:6px; background:var(--panel2); white-space:nowrap;
+  }
+  .applied-toggle:hover{color:var(--text); border-color:var(--accent)}
+  .applied-toggle input{cursor:pointer; accent-color:var(--ok); margin:0}
+  .applied-toggle.on{color:var(--ok); border-color:rgba(47,191,113,.4)}
   .badge{
     display:inline-block; font-size:10px; padding:1px 6px; border-radius:20px;
     border:1px solid var(--line); color:var(--dim); white-space:nowrap;
@@ -160,6 +181,10 @@
         <label><input type="checkbox" id="hide-empty"> ocultar sin CV</label>
         <span id="count" style="margin-left:auto"></span>
       </div>
+      <select id="sort" title="Ordenar la lista">
+        <option value="fecha_desc">Publicación: más recientes primero</option>
+        <option value="fecha_asc">Publicación: más antiguas primero</option>
+      </select>
     </div>
     <div id="job-list"></div>
   </aside>
@@ -170,6 +195,9 @@
         <h2>Oferta original</h2>
         <div class="title" id="offer-title"></div>
         <div class="spacer"></div>
+        <label class="applied-toggle" id="applied-wrap" title="Marcar esta oferta como postulada">
+          <input type="checkbox" id="job-applied" disabled> Postulé
+        </label>
         <span class="pill empresa" id="offer-company"></span>
       </div>
       <div class="pane-body" id="offer-body">
@@ -186,7 +214,7 @@
         <div class="tabs" id="cv-actions">
           <button class="tab active" id="btn-view-html" type="button">HTML</button>
           <button class="tab" id="btn-view-md" type="button">MD</button>
-          <a class="tab" id="btn-download-pdf" href="#" download title="Descargar como PDF">PDF</a>
+          <a class="tab" id="btn-download-pdf" href="#" title="Descargar como PDF">PDF</a>
         </div>
       </div>
       <div class="pane-body" id="cv-body">
@@ -262,7 +290,7 @@ function splitAudit(md){
 /* Estado y carga de datos                                             */
 /* ------------------------------------------------------------------ */
 const S = { jobs:[], current:null, currentCv:null, filterText:'', onlyCv:false, hideEmpty:false,
-            view:'html', cvFile:null, canPdf:false };
+            view:'html', cvFile:null, canPdf:false, sort:'fecha_desc', stats:null };
 
 const $ = s => document.querySelector(s);
 
@@ -279,15 +307,25 @@ async function api(url){
 async function loadJobs(){
   const params = new URLSearchParams();
   if(S.filterText) params.set('q', S.filterText);
+  if(S.onlyCv) params.set('only_cv', '1');
+  params.set('sort', S.sort);
   const data = await api('/api/jobs?'+params.toString());
   S.jobs = data.jobs;
-  $('#stats').innerHTML =
-    `<span>ofertas <b>${data.stats.total}</b></span>` +
-    `<span>con CV <b>${data.stats.con_cv}</b></span>` +
-    `<span>sin CV <b>${data.stats.sin_cv}</b></span>` +
-    `<span>archivos <b>${data.stats.archivos_cv}</b></span>` +
-    (data.stats.tokens_total ? `<span>tokens <b>${data.stats.tokens_total.toLocaleString('es-CL')}</b></span>` : '');
+  S.stats = data.stats;
+  renderStats();
   renderList();
+}
+
+function renderStats(){
+  if(!S.stats) return;
+  const st = S.stats;
+  $('#stats').innerHTML =
+    `<span>ofertas <b>${st.total}</b></span>` +
+    `<span>con CV <b>${st.con_cv}</b></span>` +
+    `<span>sin CV <b>${st.sin_cv}</b></span>` +
+    `<span>postuladas <b>${st.postuladas || 0}</b></span>` +
+    `<span>archivos <b>${st.archivos_cv}</b></span>` +
+    (st.tokens_total ? `<span>tokens <b>${st.tokens_total.toLocaleString('es-CL')}</b></span>` : '');
 }
 
 function renderList(){
@@ -302,20 +340,84 @@ function renderList(){
   }
   for(const j of jobs){
     const el = document.createElement('div');
-    el.className = 'job' + (S.current && S.current.id===j.id ? ' active' : '');
+    el.className = 'job' + (S.current && S.current.id===j.id ? ' active' : '') + (j.applied ? ' applied' : '');
     el.dataset.id = j.id;
     el.innerHTML =
       `<div class="t"></div>` +
       `<div class="m"><span class="id"></span>` +
-      `<span class="badge ${j.has_cv?'ok':'no'}">${j.has_cv?'CV ✓':'sin CV'}</span></div>` +
+      `<span class="badge ${j.has_cv?'ok':'no'}">${j.has_cv?'CV ✓':'sin CV'}</span>` +
+      `<label class="apply${j.applied?' on':''}" title="Marcar como postulada">` +
+      `<input type="checkbox" class="apply-check"> postulé</label></div>` +
       `<div class="m"><span class="cmp"></span><span class="loc"></span></div>`;
     el.querySelector('.t').textContent = j.title;
     el.querySelector('.id').textContent = j.id;
     el.querySelector('.cmp').textContent = j.company || '—';
     el.querySelector('.loc').textContent = j.location ? '· '+j.location : '';
+    const cb = el.querySelector('.apply-check');
+    cb.checked = !!j.applied;
+    const applyLabel = el.querySelector('.apply');
+    applyLabel.addEventListener('click', e=>e.stopPropagation());
+    cb.addEventListener('click', e=>e.stopPropagation());
+    cb.addEventListener('change', e=>{
+      e.stopPropagation();
+      setApplied(j.id, cb.checked);
+    });
     el.addEventListener('click', ()=> selectJob(j.id));
     list.appendChild(el);
   }
+}
+
+async function setApplied(id, applied){
+  const job = S.jobs.find(j => j.id === id);
+  const before = job ? !!job.applied : false;
+  if(before === applied) return;
+
+  // Actualización optimista de la UI
+  if(job) job.applied = applied;
+  if(S.current && S.current.id === id) S.current.applied = applied;
+  if(S.stats) S.stats.postuladas = Math.max(0, (S.stats.postuladas || 0) + (applied ? 1 : -1));
+  renderStats();
+  renderList();
+  syncAppliedControl();
+
+  try{
+    const r = await fetch('/api/apply', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id, applied})
+    });
+    if(!r.ok){
+      let msg = r.statusText;
+      try{ msg = (await r.json()).error || msg; }catch(e){}
+      throw new Error(msg);
+    }
+    const data = await r.json();
+    if(job){ job.applied = data.applied; job.applied_at = data.applied_at; }
+    if(S.current && S.current.id === id){
+      S.current.applied = data.applied;
+      S.current.applied_at = data.applied_at;
+    }
+    renderList();
+    syncAppliedControl();
+  }catch(e){
+    if(job) job.applied = before;
+    if(S.current && S.current.id === id) S.current.applied = before;
+    if(S.stats) S.stats.postuladas = Math.max(0, (S.stats.postuladas || 0) + (before ? 1 : -1));
+    renderStats();
+    renderList();
+    syncAppliedControl();
+    alert('No se pudo guardar el estado de postulación: ' + e.message);
+  }
+}
+
+function syncAppliedControl(){
+  const cb = $('#job-applied');
+  const wrap = $('#applied-wrap');
+  const selected = S.current && S.current.id ? S.jobs.find(j => j.id === S.current.id) : null;
+  const applied = !!(selected ? selected.applied : (S.current && S.current.applied));
+  cb.checked = applied;
+  cb.disabled = !selected;
+  wrap.classList.toggle('on', applied);
 }
 
 async function selectJob(id){
@@ -330,7 +432,13 @@ async function selectJob(id){
 
   S.current = data;
   S.canPdf = !!data.can_pdf;
+  const summary = S.jobs.find(j => j.id === data.id);
+  if(summary){
+    summary.applied = !!data.applied;
+    summary.applied_at = data.applied_at || '';
+  }
   renderList();
+  syncAppliedControl();
   renderOffer(data);
   await renderCv(data);
   renderTokens(data.tokens);
@@ -406,7 +514,6 @@ async function loadCvContent(id, file){
   const pdfSource = htmlCv || cvs[0];
   if(pdfSource){
     btnPdf.href = '/api/cv/' + encodeURIComponent(id) + '/' + encodeURIComponent(pdfSource.file) + '?view=pdf';
-    btnPdf.setAttribute('download', pdfSource.file.replace(/\.[^.]+$/, '') + '.pdf');
   }
 
   if(S.view === 'html'){
@@ -472,6 +579,10 @@ $('#search').addEventListener('input', e=>{
 });
 $('#only-cv').addEventListener('change', e=>{ S.onlyCv = e.target.checked; loadJobs(); });
 $('#hide-empty').addEventListener('change', e=>{ S.hideEmpty = e.target.checked; renderList(); });
+$('#sort').addEventListener('change', e=>{ S.sort = e.target.value; loadJobs(); });
+$('#job-applied').addEventListener('change', e=>{
+  if(S.current && S.current.id) setApplied(S.current.id, e.target.checked);
+});
 
 document.addEventListener('keydown', e=>{
   if(e.key==='/' && document.activeElement!==$('#search')){ e.preventDefault(); $('#search').focus(); return; }
