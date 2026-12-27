@@ -147,7 +147,8 @@ def now_iso() -> str:
 
 def load_env_file(path: Path) -> None:
     """
-    Carga el archivo .env del proyecto sin sobrescribir variables ya definidas.
+    Carga el archivo .env del proyecto y tiene prioridad sobre variables ya
+    definidas (así siempre se usan las claves de esta carpeta).
     Tolera nombres con espacios o guiones (ej: 'Gemini_API', 'MISTRAL_API-KEY').
     """
     if not path.is_file():
@@ -164,7 +165,7 @@ def load_env_file(path: Path) -> None:
         name = re.sub(r"[\s\-]+", "_", name.strip().upper())
         value = value.strip().strip("'\"")
         if name and value:
-            os.environ.setdefault(name, value)
+            os.environ[name] = value
 
 
 def task_python() -> str:
@@ -1444,8 +1445,8 @@ def main():
     p.add_argument("--open", action="store_true", help="Abre el navegador automáticamente.")
     args = p.parse_args()
 
-    # Carga las claves del .env para que las tareas lanzadas desde la app
-    # (scraper y agente) encuentren las API keys sin exportarlas a mano.
+    # Carga las claves del .env de job_agent_nuevo (con prioridad) para que las
+    # tareas lanzadas desde la app (scraper y agente) usen estas API keys.
     load_env_file(BASE_DIR / ".env")
 
     # Perfiles: la primera vez migra los datos sueltos de la raíz a perfiles/<id>/

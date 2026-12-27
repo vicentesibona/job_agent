@@ -45,6 +45,31 @@ from langgraph.graph import END, START, StateGraph
 import perfil_store  # datos de contacto (app -> secreto solo si está vacío)
 import render  # diseño HTML/PDF (archivo render.py)
 
+
+def load_env_file(path: Path | None = None) -> None:
+    """Carga el .env de esta carpeta (job_agent_nuevo) con prioridad sobre el entorno."""
+    path = path or (Path(__file__).resolve().parent / ".env")
+    if not path.is_file():
+        return
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        name = re.sub(r"[\s\-]+", "_", name.strip().upper())
+        value = value.strip().strip("'\"")
+        if name and value:
+            os.environ[name] = value
+
+
+# Se carga al importar el módulo para que CLI (agent.py, contador_tokens.py)
+# y subprocesos usen siempre las claves del .env de job_agent_nuevo.
+load_env_file()
+
 # ----------------------------------------------------------------------------
 # CABECERA DE CONTACTO
 # ----------------------------------------------------------------------------
