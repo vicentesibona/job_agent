@@ -49,6 +49,34 @@
     font-size:12px; outline:none; cursor:pointer;
   }
   #sort:focus{border-color:var(--accent)}
+  .actions{
+    margin-top:8px; padding-top:8px; border-top:1px solid var(--line);
+    display:flex; flex-direction:column; gap:6px;
+  }
+  .action-row{display:flex; gap:6px; align-items:center}
+  .action-row label{font-size:11.5px; color:var(--dim); white-space:nowrap}
+  .action-row input[type=number]{
+    width:64px; padding:5px 6px; border-radius:6px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); font-size:12px; outline:none;
+  }
+  .action-row input[type=number]:focus{border-color:var(--accent)}
+  .action-btn{
+    flex:1; font-size:11.5px; padding:6px 9px; border-radius:6px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); cursor:pointer; font-weight:600;
+  }
+  .action-btn:hover:not(:disabled){border-color:var(--accent)}
+  .action-btn.primary{background:rgba(76,141,255,.16); border-color:rgba(76,141,255,.45); color:#cfe0ff}
+  .action-btn:disabled{opacity:.45; cursor:not-allowed}
+  .task-status{
+    font-size:11px; color:var(--dim); background:var(--panel2); border:1px solid var(--line);
+    border-radius:6px; padding:6px 8px; max-height:110px; overflow:auto;
+    white-space:pre-wrap; word-break:break-word;
+  }
+  .task-status.ok{color:#a9e8c4; border-color:rgba(47,191,113,.35)}
+  .task-status.error{color:#ffb3b3; border-color:rgba(239,95,95,.45)}
+  .job .pick{display:inline-flex; align-items:center; cursor:pointer}
+  .job .pick input{cursor:pointer; accent-color:var(--accent); margin:0}
+  .job.picked{background:rgba(242,181,68,.07)}
   #job-list{overflow-y:auto; flex:1}
   .job{
     padding:10px 12px; border-bottom:1px solid var(--line); cursor:pointer;
@@ -160,6 +188,9 @@
   }
   .tab:hover{color:var(--text); border-color:var(--accent)}
   .tab.active{color:var(--text); border-color:var(--accent); background:rgba(76,141,255,.14); font-weight:600}
+  #cv-version{font-size:11.5px; padding:4px 8px; border-radius:6px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); cursor:pointer}
+  .tab:disabled{opacity:.45; cursor:not-allowed}
   .hidden{display:none !important}
   ::-webkit-scrollbar{width:10px;height:10px}
   ::-webkit-scrollbar-thumb{background:#2b3240;border-radius:6px;border:2px solid var(--bg)}
@@ -168,8 +199,9 @@
 </head>
 <body>
 <header>
-  <h1>Revisor de ofertas <span>· empleos_santiago</span></h1>
+  <h1>Revisor de ofertas <span>· <span id="profile-name">perfil…</span></span></h1>
   <div class="stats" id="stats"></div>
+  <a class="btn" href="/configuracion" title="Perfiles, búsqueda, contacto y CV base">⚙ Configuración</a>
 </header>
 
 <main>
@@ -185,6 +217,18 @@
         <option value="fecha_desc">Publicación: más recientes primero</option>
         <option value="fecha_asc">Publicación: más antiguas primero</option>
       </select>
+      <div class="actions">
+        <div class="action-row">
+          <label for="scrape-limit">Ofertas</label>
+          <input id="scrape-limit" type="number" min="1" max="100" value="5" step="1">
+          <button class="action-btn" id="btn-scrape" type="button">Buscar ofertas</button>
+        </div>
+        <div class="action-row">
+          <button class="action-btn primary" id="btn-generate" type="button" disabled>Generar CV seleccionados (<span id="selected-count">0</span>)</button>
+        </div>
+        <div class="task-status hidden" id="scrape-status"></div>
+        <div class="task-status hidden" id="cv-status"></div>
+      </div>
     </div>
     <div id="job-list"></div>
   </aside>
@@ -209,12 +253,14 @@
       <div class="pane-head">
         <h2>CV generado</h2>
         <div class="title" id="cv-title"></div>
+        <select id="cv-version" class="hidden" title="Elegir versión del CV"></select>
         <span class="pill" id="cv-tokens" title="Tokens consumidos por el LLM al generar este CV"></span>
         <div class="spacer"></div>
         <div class="tabs" id="cv-actions">
           <button class="tab active" id="btn-view-html" type="button">HTML</button>
           <button class="tab" id="btn-view-md" type="button">MD</button>
           <a class="tab" id="btn-download-pdf" href="#" title="Descargar como PDF">PDF</a>
+          <button class="tab" id="btn-new-version" type="button" title="Generar una nueva versión de este CV">+ Nueva versión</button>
         </div>
       </div>
       <div class="pane-body" id="cv-body">
@@ -290,7 +336,8 @@ function splitAudit(md){
 /* Estado y carga de datos                                             */
 /* ------------------------------------------------------------------ */
 const S = { jobs:[], current:null, currentCv:null, filterText:'', onlyCv:false, hideEmpty:false,
-            view:'html', cvFile:null, canPdf:false, sort:'fecha_desc', stats:null };
+            view:'html', cvFile:null, cvStem:null, canPdf:false, sort:'fecha_desc', stats:null,
+            selected:new Set(), scraping:false, generating:false };
 
 const $ = s => document.querySelector(s);
 
@@ -333,6 +380,7 @@ function renderList(){
   list.innerHTML='';
   const jobs = S.jobs.filter(j => (S.hideEmpty ? j.has_cv : true));
   $('#count').textContent = jobs.length + ' de ' + S.jobs.length;
+  updateSelectionUI();
 
   if(!jobs.length){
     list.innerHTML = '<div class="empty">Sin resultados.</div>';
@@ -340,12 +388,16 @@ function renderList(){
   }
   for(const j of jobs){
     const el = document.createElement('div');
-    el.className = 'job' + (S.current && S.current.id===j.id ? ' active' : '') + (j.applied ? ' applied' : '');
+    const picked = S.selected.has(j.id);
+    el.className = 'job' + (S.current && S.current.id===j.id ? ' active' : '') +
+                   (j.applied ? ' applied' : '') + (picked ? ' picked' : '');
     el.dataset.id = j.id;
     el.innerHTML =
       `<div class="t"></div>` +
-      `<div class="m"><span class="id"></span>` +
-      `<span class="badge ${j.has_cv?'ok':'no'}">${j.has_cv?'CV ✓':'sin CV'}</span>` +
+      `<div class="m"><label class="pick" title="Seleccionar oferta">` +
+      `<input type="checkbox" class="pick-check"></label>` +
+      `<span class="id"></span>` +
+      `<span class="badge ${j.has_cv?'ok':'no'}">${j.has_cv?('CV ✓'+(j.versions>1?' ×'+j.versions:'')):'sin CV'}</span>` +
       `<label class="apply${j.applied?' on':''}" title="Marcar como postulada">` +
       `<input type="checkbox" class="apply-check"> postulé</label></div>` +
       `<div class="m"><span class="cmp"></span><span class="loc"></span></div>`;
@@ -353,6 +405,17 @@ function renderList(){
     el.querySelector('.id').textContent = j.id;
     el.querySelector('.cmp').textContent = j.company || '—';
     el.querySelector('.loc').textContent = j.location ? '· '+j.location : '';
+    const pick = el.querySelector('.pick-check');
+    pick.checked = picked;
+    const pickLabel = el.querySelector('.pick');
+    pickLabel.addEventListener('click', e=>e.stopPropagation());
+    pick.addEventListener('click', e=>e.stopPropagation());
+    pick.addEventListener('change', e=>{
+      e.stopPropagation();
+      if(pick.checked) S.selected.add(j.id); else S.selected.delete(j.id);
+      el.classList.toggle('picked', pick.checked);
+      updateSelectionUI();
+    });
     const cb = el.querySelector('.apply-check');
     cb.checked = !!j.applied;
     const applyLabel = el.querySelector('.apply');
@@ -365,6 +428,7 @@ function renderList(){
     el.addEventListener('click', ()=> selectJob(j.id));
     list.appendChild(el);
   }
+  updateSelectionUI();
 }
 
 async function setApplied(id, applied){
@@ -420,6 +484,152 @@ function syncAppliedControl(){
   wrap.classList.toggle('on', applied);
 }
 
+/* ------------------------------------------------------------------ */
+/* Selección de ofertas y tareas en segundo plano                      */
+/* ------------------------------------------------------------------ */
+function updateSelectionUI(){
+  $('#selected-count').textContent = S.selected.size;
+  $('#btn-generate').disabled = S.generating || S.selected.size === 0;
+  const btnNew = $('#btn-new-version');
+  if(btnNew){
+    btnNew.disabled = S.generating ||
+      !(S.current && S.current.id && S.current.versions && S.current.versions.length);
+  }
+}
+
+function showTaskStatus(kind, text, cls){
+  const el = $('#'+kind+'-status');
+  if(!text){
+    el.className = 'task-status hidden';
+    el.textContent = '';
+    return;
+  }
+  el.className = 'task-status ' + (cls || '');
+  el.textContent = text;
+}
+
+let scrapePollTimer = null;
+async function checkScrapeStatus(triggerRefresh){
+  try{
+    const st = await api('/api/scrape/status');
+    const wasRunning = S.scraping;
+    S.scraping = !!st.running;
+    $('#btn-scrape').disabled = S.scraping;
+    if(S.scraping){
+      const tail = (st.log || []).slice(-3).join('\n');
+      showTaskStatus('scrape', '🔎 Buscando ofertas...\n' + tail);
+      clearTimeout(scrapePollTimer);
+      scrapePollTimer = setTimeout(()=>checkScrapeStatus(false), 1500);
+    }else if(st.finished_at){
+      if(st.error){
+        const tail = (st.log || []).slice(-3).join('\n');
+        showTaskStatus('scrape', '⚠ ' + st.error + (tail ? '\n' + tail : ''), 'error');
+      }else{
+        showTaskStatus('scrape', '✓ Scraper terminado. Ofertas en BD: ' + (st.total_jobs ?? '?'), 'ok');
+      }
+      if(wasRunning || triggerRefresh){
+        await loadJobs();
+        if(S.current && S.current.id) selectJob(S.current.id);
+      }
+    }else{
+      showTaskStatus('scrape', '');
+    }
+  }catch(e){
+    showTaskStatus('scrape', '⚠ ' + e.message, 'error');
+  }
+}
+
+async function startScrape(){
+  const limit = Number($('#scrape-limit').value);
+  if(!Number.isInteger(limit) || limit < 1 || limit > 100){
+    showTaskStatus('scrape', 'La cantidad debe ser un entero entre 1 y 100.', 'error');
+    return;
+  }
+  $('#btn-scrape').disabled = true;
+  try{
+    const r = await fetch('/api/scrape', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({limit})
+    });
+    const data = await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(data.error || r.statusText);
+    S.scraping = true;
+    showTaskStatus('scrape', '🔎 Iniciando scraper...');
+    checkScrapeStatus(false);
+  }catch(e){
+    $('#btn-scrape').disabled = false;
+    showTaskStatus('scrape', '⚠ ' + e.message, 'error');
+  }
+}
+
+let cvPollTimer = null;
+async function checkCvStatus(triggerRefresh){
+  try{
+    const st = await api('/api/generate-cv/status');
+    const wasRunning = S.generating;
+    S.generating = !!st.running;
+    updateSelectionUI();
+    if(S.generating){
+      const tail = (st.log || []).slice(-3).join('\n');
+      const count = (st.ids || []).length;
+      showTaskStatus('cv', `🧠 Generando CV (${count} oferta${count===1?'':'s'})...\n` + tail);
+      clearTimeout(cvPollTimer);
+      cvPollTimer = setTimeout(()=>checkCvStatus(false), 2000);
+    }else if(st.finished_at){
+      if(st.error){
+        const tail = (st.log || []).slice(-3).join('\n');
+        showTaskStatus('cv', '⚠ ' + st.error + (tail ? '\n' + tail : ''), 'error');
+      }else{
+        const parts = [];
+        if((st.generated || []).length) parts.push(`✓ ${st.generated.length} CV generado(s)`);
+        if((st.failed || []).length) parts.push(`⚠ ${st.failed.length} con error`);
+        if((st.skipped || []).length) parts.push(`${st.skipped.length} omitido(s) (ya tenían CV)`);
+        showTaskStatus('cv', parts.join(' · ') || '✓ Proceso terminado',
+                       (st.failed || []).length ? 'error' : 'ok');
+      }
+      if(wasRunning || triggerRefresh){
+        const touched = new Set([...(st.ids || []), ...(st.generated || [])]);
+        await loadJobs();
+        if(S.current && S.current.id && touched.has(S.current.id)) await selectJob(S.current.id);
+      }
+    }else{
+      showTaskStatus('cv', '');
+    }
+  }catch(e){
+    showTaskStatus('cv', '⚠ ' + e.message, 'error');
+  }
+}
+
+async function startGenerate(idsOverride){
+  if(S.generating) return;
+  const ids = Array.isArray(idsOverride) ? idsOverride : Array.from(S.selected);
+  if(!ids.length) return;
+  S.generating = true;
+  updateSelectionUI();
+  try{
+    const r = await fetch('/api/generate-cv', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ids})
+    });
+    const data = await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(data.error || r.statusText);
+    if(data.status && data.status.running){
+      showTaskStatus('cv', data.message || 'Generando CV...');
+      checkCvStatus(false);
+    }else{
+      S.generating = false;
+      updateSelectionUI();
+      showTaskStatus('cv', 'ℹ ' + (data.message || 'No se pudo iniciar la generación.'), 'ok');
+    }
+  }catch(e){
+    S.generating = false;
+    updateSelectionUI();
+    showTaskStatus('cv', '⚠ ' + e.message, 'error');
+  }
+}
+
 async function selectJob(id){
   S.current = {id};
   renderList();
@@ -467,20 +677,38 @@ function renderOffer(d){
 
 async function renderCv(d){
   const actions = $('#cv-actions');
-  if(!d.cvs || !d.cvs.length){
+  const versions = d.versions || [];
+  const sel = $('#cv-version');
+  if(!versions.length){
     $('#cv-title').textContent = '';
+    sel.classList.add('hidden');
+    sel.innerHTML = '';
+    S.cvStem = null;
+    S.cvFile = null;
     $('#cv-body').innerHTML =
       '<div class="empty">No hay CV generado para esta oferta.<br>' +
-      'Se genera con:<br><code>python agent.py --db empleos_santiago.db --table empleos ' +
+      'Marca la oferta y usa <b>Generar CV seleccionados</b>, o el comando:<br><code>python agent.py --db empleos_santiago.db --table empleos ' +
       '--id-col identificador --title-col empleo --out output</code></div>';
     actions.classList.add('hidden');
+    updateSelectionUI();
     return;
   }
 
   actions.classList.remove('hidden');
-  const master = d.cvs.find(c => c.ext === 'md') || d.cvs[0];
-  S.cvFile = master.file;
-  await loadCvContent(d.id, master.file);
+  sel.innerHTML = versions.map(v=>{
+    const dt = v.mtime
+      ? new Date(v.mtime*1000).toLocaleString('es-CL',
+          {day:'2-digit', month:'2-digit', year:'2-digit', hour:'2-digit', minute:'2-digit'})
+      : '';
+    const label = v.label + (dt ? ' · ' + dt : '') +
+                  (v.is_latest && versions.length > 1 ? ' (más reciente)' : '');
+    return '<option value="'+escapeHtml(v.stem)+'">'+escapeHtml(label)+'</option>';
+  }).join('');
+  sel.classList.toggle('hidden', versions.length < 2);
+  S.cvStem = versions[0].stem;
+  sel.value = S.cvStem;
+  updateSelectionUI();
+  await loadCvContent(d.id, S.cvStem);
 }
 
 function renderTokens(t){
@@ -497,7 +725,7 @@ function renderTokens(t){
              (t.when ? `\n${t.when}` : '');
 }
 
-async function loadCvContent(id, file){
+async function loadCvContent(id, stem){
   const body = $('#cv-body');
   const btnHtml = $('#btn-view-html');
   const btnMd = $('#btn-view-md');
@@ -506,22 +734,32 @@ async function loadCvContent(id, file){
   btnHtml.classList.toggle('active', S.view === 'html');
   btnMd.classList.toggle('active', S.view === 'md');
 
-  const cvs = (S.current && S.current.cvs) || [];
-  const htmlCv = cvs.find(c => c.ext === 'html') || cvs.find(c => c.ext === 'md') || cvs[0];
-  const mdCv = cvs.find(c => c.ext === 'md');
+  const versions = (S.current && S.current.versions) || [];
+  const version = versions.find(v => v.stem === stem) || versions[0];
+  if(!version){
+    body.innerHTML = '<div class="empty">No hay CV generado.</div>';
+    return;
+  }
+  const htmlCv = version.html || null;
+  const mdCv = version.md || null;
+  S.cvStem = version.stem;
+  S.cvFile = (mdCv || htmlCv || {}).file || null;
+  const verTag = versions.length > 1 ? version.label + ' · ' : '';
 
-  // Enlace de descarga en PDF
-  const pdfSource = htmlCv || cvs[0];
+  // Enlace de descarga en PDF de esta versión
+  const pdfSource = htmlCv || mdCv;
   if(pdfSource){
     btnPdf.href = '/api/cv/' + encodeURIComponent(id) + '/' + encodeURIComponent(pdfSource.file) + '?view=pdf';
+  }else{
+    btnPdf.removeAttribute('href');
   }
 
   if(S.view === 'html'){
     if(!htmlCv){
-      body.innerHTML = '<div class="empty">No hay versión HTML disponible.</div>';
+      body.innerHTML = '<div class="empty">Esta versión no tiene archivo HTML disponible.</div>';
       return;
     }
-    $('#cv-title').textContent = htmlCv.file;
+    $('#cv-title').textContent = verTag + htmlCv.file;
     const htmlUrl = '/api/cv/' + encodeURIComponent(id) + '/' + encodeURIComponent(htmlCv.file) + '?view=html';
     body.innerHTML = '<iframe id="cv-frame" src="' + htmlUrl + '" title="CV en HTML"></iframe>';
     return;
@@ -529,12 +767,12 @@ async function loadCvContent(id, file){
 
   // Vista Markdown
   if(!mdCv){
-    $('#cv-title').textContent = (htmlCv ? htmlCv.file : '');
-    body.innerHTML = '<div class="empty">Esta oferta sólo cuenta con versión HTML.<br>Haz clic en <b>HTML</b> para visualizarla.</div>';
+    $('#cv-title').textContent = verTag + (htmlCv ? htmlCv.file : '');
+    body.innerHTML = '<div class="empty">Esta versión sólo cuenta con archivo HTML.<br>Haz clic en <b>HTML</b> para visualizarla.</div>';
     return;
   }
 
-  $('#cv-title').textContent = mdCv.file;
+  $('#cv-title').textContent = verTag + mdCv.file;
   body.innerHTML = '<div class="empty">Cargando…</div>';
   try{
     const mdUrl = '/api/cv/' + encodeURIComponent(id) + '/' + encodeURIComponent(mdCv.file);
@@ -559,13 +797,26 @@ async function loadCvContent(id, file){
 $('#btn-view-html').addEventListener('click', ()=>{
   if(S.view === 'html') return;
   S.view = 'html';
-  if(S.current && S.cvFile) loadCvContent(S.current.id, S.cvFile);
+  if(S.current && S.cvStem) loadCvContent(S.current.id, S.cvStem);
 });
 
 $('#btn-view-md').addEventListener('click', ()=>{
   if(S.view === 'md') return;
   S.view = 'md';
-  if(S.current && S.cvFile) loadCvContent(S.current.id, S.cvFile);
+  if(S.current && S.cvStem) loadCvContent(S.current.id, S.cvStem);
+});
+
+/* Cambio de versión del CV */
+$('#cv-version').addEventListener('change', e=>{
+  if(!S.current || !S.current.id) return;
+  S.cvStem = e.target.value;
+  loadCvContent(S.current.id, S.cvStem);
+});
+
+/* Generar una nueva versión del CV de la oferta actual */
+$('#btn-new-version').addEventListener('click', ()=>{
+  if(!S.current || !S.current.id) return;
+  startGenerate([S.current.id]);
 });
 
 /* ------------------------------------------------------------------ */
@@ -580,6 +831,8 @@ $('#search').addEventListener('input', e=>{
 $('#only-cv').addEventListener('change', e=>{ S.onlyCv = e.target.checked; loadJobs(); });
 $('#hide-empty').addEventListener('change', e=>{ S.hideEmpty = e.target.checked; renderList(); });
 $('#sort').addEventListener('change', e=>{ S.sort = e.target.value; loadJobs(); });
+$('#btn-scrape').addEventListener('click', startScrape);
+$('#btn-generate').addEventListener('click', ()=>{ startGenerate(); });
 $('#job-applied').addEventListener('change', e=>{
   if(S.current && S.current.id) setApplied(S.current.id, e.target.checked);
 });
@@ -596,12 +849,27 @@ document.addEventListener('keydown', e=>{
   }
 });
 
+async function loadConfigInfo(){
+  try{
+    const cfg = await api('/api/config');
+    const act = cfg.activo;
+    if(act){
+      $('#profile-name').textContent = act.nombre + ' (' + act.id + ')';
+      const lim = act.busqueda && act.busqueda.limit;
+      if(lim) $('#scrape-limit').value = lim;
+    }
+  }catch(e){ /* no bloquea la vista de ofertas */ }
+}
+
 /* Arranque */
+loadConfigInfo();
 loadJobs().then(()=>{
   const hash = location.hash.replace('#','');
   if(hash) selectJob(hash);
   else if(S.jobs.length) selectJob(S.jobs[0].id);
 });
+checkScrapeStatus(false);
+checkCvStatus(false);
 </script>
 </body>
 </html>

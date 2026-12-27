@@ -13,7 +13,8 @@ Relación con el resto del proyecto:
       clave primaria `identificador`).
     - `agent.py` lee esa tabla y escribe un archivo por oferta en `output/`
       llamado `cv_{identificador}_{slug_del_titulo}.md`.
-    Esta app NO modifica ninguno de los dos: solo los lee en modo lectura.
+    La app lee ambos en modo lectura y puede lanzarlos como subprocesos en
+    segundo plano desde sus botones de scraper y generación de CV.
 
 Sin dependencias extra: usa solo la librería estándar de Python
 (http.server + sqlite3). La interfaz es un único archivo HTML en `web/`.
@@ -32,6 +33,7 @@ import os
 import re
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import unicodedata
@@ -43,6 +45,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 import md2html
+import perfil_store
+import profile_store
 
 # `render.py` es el renderizador de diseño del proyecto (Markdown -> HTML con estilos
 # de CV). Se usa si está disponible; si no, se recurre a `md2html`, que no depende
@@ -86,10 +90,122 @@ DEFAULT_OUT = BASE_DIR / "output"
 DEFAULT_APPS = BASE_DIR / "postulaciones.json"
 WEB_DIR = BASE_DIR / "web"
 
+# Parámetros fijos de las tareas lanzadas desde la app.
+SCRAPER_SCRIPT = BASE_DIR / "linkedin_scraper.py"
+AGENT_SCRIPT = BASE_DIR / "agent.py"
+CV_BASE_FILE = BASE_DIR / "cv_base.md"
+SCRAPER_LOCATION = "Santiago, Chile"
+SCRAPER_KEYWORDS = [
+    "Ingeniero de Mejora Continua",
+    "Ingeniero de Proceso",
+    "Excelencia Operacional",
+]
+SCRAPER_DEFAULT_LIMIT = 5
+SCRAPER_MAX_LIMIT = 100
+CV_WRITER_PROVIDER = "gemini"
+CV_WRITER_MODEL = "gemini-3.5-flash-lite"
+CV_REVIEW_PROVIDER = "anthropic"
+CV_REVIEW_MODEL = "claude-haiku-5-5"
+
 # El estado de postulación se guarda en un JSON aparte para no escribir en la
 # base que actualiza el scraper. El lock evita perder cambios si llegan dos
 # clics al mismo tiempo (el servidor es multihilo).
 APPLICATIONS_LOCK = threading.Lock()
+PROFILE_LOCK = threading.Lock()
+
+# Estado de las tareas en segundo plano (scraper y generación de CV).
+SCRAPER_LOCK = threading.Lock()
+SCRAPER_STATE: dict = {
+    "running": False,
+    "limit": None,
+    "started_at": "",
+    "finished_at": "",
+    "returncode": None,
+    "error": "",
+    "log": [],
+    "total_jobs": None,
+}
+CV_LOCK = threading.Lock()
+CV_STATE: dict = {
+    "running": False,
+    "ids": [],
+    "skipped": [],
+    "generated": [],
+    "failed": [],
+    "started_at": "",
+    "finished_at": "",
+    "returncode": None,
+    "error": "",
+    "log": [],
+}
+LOG_LIMIT = 300
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def load_env_file(path: Path) -> None:
+    """
+    Carga el archivo .env del proyecto sin sobrescribir variables ya definidas.
+    Tolera nombres con espacios o guiones (ej: 'Gemini_API', 'MISTRAL_API-KEY').
+    """
+    if not path.is_file():
+        return
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        name = re.sub(r"[\s\-]+", "_", name.strip().upper())
+        value = value.strip().strip("'\"")
+        if name and value:
+            os.environ.setdefault(name, value)
+
+
+def task_python() -> str:
+    """Python del venv local si existe; si no, el mismo que corre la app."""
+    venv_py = BASE_DIR / "venv" / "bin" / "python"
+    return str(venv_py) if venv_py.is_file() else sys.executable
+
+
+def task_env() -> dict:
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
+def append_log(state: dict, line: str) -> None:
+    log = state["log"]
+    log.append(line)
+    if len(log) > LOG_LIMIT:
+        del log[: -LOG_LIMIT]
+
+
+def state_snapshot(state: dict, lock: threading.Lock, log_tail: int = 12) -> dict:
+    with lock:
+        snap = {}
+        for key, value in state.items():
+            if key == "log":
+                snap[key] = list(value[-log_tail:])
+            elif isinstance(value, list):
+                snap[key] = list(value)
+            else:
+                snap[key] = value
+        return snap
+
+
+def tasks_running() -> bool:
+    """True si hay una búsqueda o generación de CV en curso."""
+    with SCRAPER_LOCK:
+        scraper = bool(SCRAPER_STATE.get("running"))
+    with CV_LOCK:
+        cv = bool(CV_STATE.get("running"))
+    return scraper or cv
 
 # Tabla y columnas de la BD (las mismas que usa linkedin_scraper.py).
 TABLE = "empleos"
@@ -99,7 +215,11 @@ COL_COMPANY = "empresa"
 COL_LOCATION = "ubicacion"
 
 # agent.py guarda los CVs como: cv_{identificador}_{slug}.md
-CV_FILENAME_RE = re.compile(r"^cv_(?P<id>[^_]+)_(?P<slug>.*)\.(?P<ext>md|docx|txt|html)$", re.IGNORECASE)
+# y las versiones nuevas como: cv_{identificador}_{slug}_v2.md, _v3.md, ...
+CV_FILENAME_RE = re.compile(
+    r"^cv_(?P<id>[^_]+)_(?P<slug>.+?)(?:_v(?P<version>\d+))?\.(?P<ext>md|docx|txt|html)$",
+    re.IGNORECASE,
+)
 
 # Formato "bonito" de los metadatos de la oferta (etiqueta -> columna en la BD).
 META_FIELDS = [
@@ -135,7 +255,7 @@ def load_token_stats(log_file: Path = None) -> dict:
     Devuelve: {id_empleo: {"input":..., "output":..., "total":..., "calls":...,
                            "model":..., "when":...}}
     """
-    path = log_file or (BASE_DIR / "logs" / "tokens.jsonl")
+    path = log_file or profile_store.get_active_paths()["tokens"]
     stats: dict[str, dict] = {}
     if not path.exists():
         return stats
@@ -174,17 +294,27 @@ def connect(db_path: Path) -> sqlite3.Connection:
 
 def fetch_jobs(db_path: Path) -> list[dict]:
     """Devuelve todas las ofertas como lista de diccionarios."""
-    with connect(db_path) as conn:
-        rows = conn.execute(f'SELECT * FROM "{TABLE}"').fetchall()
+    if not Path(db_path).is_file():
+        return []
+    try:
+        with connect(db_path) as conn:
+            rows = conn.execute(f'SELECT * FROM "{TABLE}"').fetchall()
+    except sqlite3.Error:
+        return []
     return [dict(r) for r in rows]
 
 
 def fetch_job(db_path: Path, job_id: str) -> dict | None:
     """Devuelve una oferta por identificador, o None si no existe."""
-    with connect(db_path) as conn:
-        row = conn.execute(
-            f'SELECT * FROM "{TABLE}" WHERE "{COL_ID}" = ?', (job_id,)
-        ).fetchone()
+    if not Path(db_path).is_file():
+        return None
+    try:
+        with connect(db_path) as conn:
+            row = conn.execute(
+                f'SELECT * FROM "{TABLE}" WHERE "{COL_ID}" = ?', (job_id,)
+            ).fetchone()
+    except sqlite3.Error:
+        return None
     return dict(row) if row else None
 
 
@@ -232,11 +362,13 @@ def scan_output(out_dir: Path) -> dict[str, list[dict]]:
     """
     Escanea la carpeta `output/` y agrupa los CVs por identificador de empleo.
 
-    Se aceptan los nombres que produce agent.py: `cv_<id>_<slug>.md`.
+    Se aceptan los nombres que produce agent.py: `cv_<id>_<slug>.md`
+    (versión 1) y `cv_<id>_<slug>_vN.md` (versiones siguientes).
     Si el prefijo no viene con `_` (por ejemplo `cv_<id>.md`) también se acepta.
 
     Devuelve:
-        {identificador: [{"file":..., "slug":..., "ext":..., "size":..., "mtime":...}, ...]}
+        {identificador: [{"file":..., "slug":..., "ext":..., "size":..., "mtime":...,
+                          "version":N, "stem":...}, ...]}
     """
     index: dict[str, list[dict]] = {}
     if not out_dir.exists():
@@ -250,11 +382,13 @@ def scan_output(out_dir: Path) -> dict[str, list[dict]]:
             job_id = m.group("id")
             slug = m.group("slug")
             ext = m.group("ext").lower()
+            version = int(m.group("version") or 1)
         else:
             m2 = re.match(r"^cv_(?P<id>[^.]+)\.(?P<ext>md|docx|txt|html)$", path.name, re.IGNORECASE)
             if not m2:
                 continue
             job_id, slug, ext = m2.group("id"), "", m2.group("ext").lower()
+            version = 1
 
         st = path.stat()
         index.setdefault(job_id, []).append(
@@ -264,13 +398,56 @@ def scan_output(out_dir: Path) -> dict[str, list[dict]]:
                 "ext": ext,
                 "size": st.st_size,
                 "mtime": st.st_mtime,
+                "version": version,
+                "stem": path.stem,
             }
         )
+    # Orden estable: versión más nueva primero, luego md antes que html.
+    ext_rank = {"md": 0, "html": 1, "docx": 2, "txt": 3}
+    for files in index.values():
+        files.sort(key=lambda c: (-c["version"], c["stem"], ext_rank.get(c["ext"], 9), c["file"]))
     return index
+
+
+def group_cv_versions(cvs: list[dict]) -> list[dict]:
+    """
+    Agrupa los archivos de un mismo CV (md/html/etc. con el mismo stem) en
+    versiones listas para la UI, de la más nueva a la más antigua.
+    """
+    groups: dict[str, dict] = {}
+    for c in cvs:
+        stem = c.get("stem") or Path(c["file"]).stem
+        g = groups.get(stem)
+        if g is None:
+            g = groups[stem] = {
+                "stem": stem,
+                "version": c.get("version", 1),
+                "slug": c.get("slug", ""),
+                "files": [],
+                "md": None,
+                "html": None,
+                "mtime": c.get("mtime", 0),
+            }
+        g["files"].append(c)
+        g["version"] = max(g["version"], c.get("version", 1))
+        g["mtime"] = max(g["mtime"], c.get("mtime", 0))
+        if c.get("slug"):
+            g["slug"] = c["slug"]
+        if c["ext"] == "md":
+            g["md"] = c
+        elif c["ext"] == "html":
+            g["html"] = c
+    result = list(groups.values())
+    result.sort(key=lambda g: (-g["version"], g["stem"]))
+    for i, g in enumerate(result):
+        g["label"] = f"v{g['version']}"
+        g["is_latest"] = i == 0
+    return result
 
 
 def build_job_summary(job: dict, cvs: list[dict]) -> dict:
     """Resumen ligero de una oferta para la lista lateral de la UI."""
+    versions = group_cv_versions(cvs)
     return {
         "id": job.get(COL_ID) or "",
         "title": job.get(COL_TITLE) or "(sin título)",
@@ -280,7 +457,146 @@ def build_job_summary(job: dict, cvs: list[dict]) -> dict:
         "url": job.get("url") or "",
         "has_cv": bool(cvs),
         "cv_count": len(cvs),
+        "versions": len(versions),
     }
+
+
+# ----------------------------------------------------------------------------
+# TAREAS EN SEGUNDO PLANO (SCRAPER Y GENERACIÓN DE CV)
+# ----------------------------------------------------------------------------
+def _run_scraper_task(db_path: Path, limit: int, location: str, keywords: list[str]) -> None:
+    cmd = [
+        task_python(),
+        str(SCRAPER_SCRIPT),
+        "--limit", str(limit),
+        "--location", location,
+        "--keywords", *keywords,
+        "--output", str(db_path.with_suffix("")),
+        "--db", str(db_path),
+    ]
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(BASE_DIR),
+            env=task_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+    except Exception as e:
+        with SCRAPER_LOCK:
+            append_log(SCRAPER_STATE, f"Error al iniciar scraper: {e}")
+            SCRAPER_STATE.update(
+                running=False, finished_at=now_iso(), error=str(e)
+            )
+        return
+
+    if proc.stdout is not None:
+        for raw in proc.stdout:
+            line = raw.rstrip()
+            if line:
+                with SCRAPER_LOCK:
+                    append_log(SCRAPER_STATE, line)
+
+    rc = proc.wait()
+    try:
+        total_jobs = len(fetch_jobs(db_path))
+    except Exception:
+        total_jobs = None
+    with SCRAPER_LOCK:
+        SCRAPER_STATE.update(
+            running=False,
+            finished_at=now_iso(),
+            returncode=rc,
+            total_jobs=total_jobs,
+        )
+        if rc != 0 and not SCRAPER_STATE["error"]:
+            SCRAPER_STATE["error"] = f"El scraper terminó con código {rc}"
+
+
+def _run_cv_task(
+    db_path: Path,
+    out_dir: Path,
+    ids: list[str],
+    skipped: list[str],
+    profile_paths: dict,
+    cv_settings: dict,
+) -> None:
+    # Archivos .md existentes antes de lanzar el agente, para distinguir qué
+    # ofertas obtuvieron realmente una versión nueva (y no contar las previas).
+    before_index = scan_output(out_dir)
+    before_md = {
+        job_id: {c["file"] for c in before_index.get(job_id, []) if c["ext"] == "md"}
+        for job_id in ids
+    }
+    cmd = [
+        task_python(),
+        str(AGENT_SCRIPT),
+        "--db", str(db_path),
+        "--table", TABLE,
+        "--id-col", COL_ID,
+        "--title-col", COL_TITLE,
+        "--out", str(out_dir),
+        "--profile-dir", str(profile_paths["dir"]),
+        "--cv", str(profile_paths["cv_base"]),
+        "--formats", "md,html",
+        "--max-revisions", "1",
+        "--new-version",
+        "--provider", str(cv_settings.get("writer_provider") or "gemini"),
+        "--model", str(cv_settings.get("writer_model") or "gemini-3.5-flash-lite"),
+        "--review-provider", str(cv_settings.get("review_provider") or "anthropic"),
+        "--review-model", str(cv_settings.get("review_model") or "claude-haiku-5-5"),
+        "--ids", *ids,
+    ]
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(BASE_DIR),
+            env=task_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+    except Exception as e:
+        with CV_LOCK:
+            append_log(CV_STATE, f"Error al iniciar generación: {e}")
+            CV_STATE.update(
+                running=False,
+                finished_at=now_iso(),
+                error=str(e),
+                failed=list(ids),
+            )
+        return
+
+    if proc.stdout is not None:
+        for raw in proc.stdout:
+            line = raw.rstrip()
+            if line:
+                with CV_LOCK:
+                    append_log(CV_STATE, line)
+
+    rc = proc.wait()
+    cv_index = scan_output(out_dir)
+    generated, failed = [], []
+    for job_id in ids:
+        now_md = {c["file"] for c in cv_index.get(job_id, []) if c["ext"] == "md"}
+        if now_md - before_md.get(job_id, set()):
+            generated.append(job_id)
+        else:
+            failed.append(job_id)
+    with CV_LOCK:
+        CV_STATE.update(
+            running=False,
+            finished_at=now_iso(),
+            returncode=rc,
+            generated=generated,
+            failed=failed,
+            skipped=list(skipped),
+        )
+        if rc != 0 and not CV_STATE["error"]:
+            CV_STATE["error"] = f"El generador de CV terminó con código {rc}"
 
 
 # ----------------------------------------------------------------------------
@@ -289,17 +605,59 @@ def build_job_summary(job: dict, cvs: list[dict]) -> dict:
 class JobAppHandler(BaseHTTPRequestHandler):
     """Maneja las peticiones: '/' sirve la UI, '/api/*' los datos."""
 
-    server_version = "JobViewer/1.0"
+    server_version = "JobViewer"
+    sys_version = ""
 
     # Inyectado por main()
+    web_dir: Path = WEB_DIR
     db_path: Path = DEFAULT_DB
     out_dir: Path = DEFAULT_OUT
     apps_path: Path = DEFAULT_APPS
-    web_dir: Path = WEB_DIR
+    profile: dict = {}
+    paths: dict = {}
+
+    def _bind_profile(self):
+        """Toma una foto del perfil activo para esta petición."""
+        rec = profile_store.get_active()
+        p = profile_store.paths_for(rec["id"])
+        self.profile = rec
+        self.paths = p
+        self.db_path = p["db"]
+        self.out_dir = p["output"]
+        self.apps_path = p["applications"]
 
     # -- utilidades ---------------------------------------------------------
     def log_message(self, fmt, *args):  # silencia el log por petición en consola
         pass
+
+    def end_headers(self):
+        """Cabeceras de seguridad comunes a todas las respuestas."""
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self' 'unsafe-inline' data: blob:; "
+            "img-src 'self' data: https:; connect-src 'self'; "
+            "frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'",
+        )
+        super().end_headers()
+
+    def _post_same_origin(self) -> bool:
+        """Rechaza POST cross-site (CSRF) comprobando Sec-Fetch-Site/Origin."""
+        site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if site:
+            return site in ("same-origin", "none")
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True  # curl u otros clientes que no envían Origin
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").strip().lower()
+        try:
+            netloc = urlparse(origin).netloc.lower()
+        except ValueError:
+            return False
+        return bool(netloc) and netloc == host
 
     def _send_json(self, payload, status=200):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -313,6 +671,22 @@ class JobAppHandler(BaseHTTPRequestHandler):
     def _send_error_json(self, message, status=400):
         self._send_json({"error": message}, status=status)
 
+    def _read_json(self):
+        """Lee y valida un cuerpo JSON; devuelve (payload, mensaje_error)."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None, "Cuerpo inválido"
+        if length <= 0 or length > 1_000_000:
+            return None, "Cuerpo inválido"
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None, "JSON inválido"
+        if not isinstance(payload, dict):
+            return None, "JSON inválido"
+        return payload, None
+
     def _send_file(self, path: Path, download: bool = False):
         if not path.is_file():
             self._send_error_json("Archivo no encontrado", 404)
@@ -324,6 +698,8 @@ class JobAppHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        if path.suffix.lower() in (".html", ".htm"):
+            self.send_header("Cache-Control", "no-store")
         if download:
             self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
         self.end_headers()
@@ -331,6 +707,7 @@ class JobAppHandler(BaseHTTPRequestHandler):
 
     # -- enrutado -----------------------------------------------------------
     def do_GET(self):
+        self._bind_profile()
         parsed = urlparse(self.path)
         route = unquote(parsed.path)
         query = parse_qs(parsed.query)
@@ -338,12 +715,22 @@ class JobAppHandler(BaseHTTPRequestHandler):
         try:
             if route == "/" or route == "/index.html":
                 return self._send_file(self.web_dir / "index.html")
+            if route in ("/perfil", "/perfil/", "/configuracion", "/configuracion/"):
+                return self._send_file(self.web_dir / "perfil.html")
+            if route == "/api/config":
+                return self._api_get_config()
+            if route == "/api/perfil":
+                return self._api_get_profile()
             if route == "/api/jobs":
                 return self._api_jobs(query)
             if route.startswith("/api/job/"):
                 return self._api_job(route[len("/api/job/"):])
             if route.startswith("/api/cv/"):
                 return self._api_cv(route[len("/api/cv/"):], query)
+            if route == "/api/scrape/status":
+                return self._send_json(state_snapshot(SCRAPER_STATE, SCRAPER_LOCK))
+            if route == "/api/generate-cv/status":
+                return self._send_json(state_snapshot(CV_STATE, CV_LOCK))
             if route == "/api/reload":
                 return self._send_json({"ok": True, "message": "Recargado"})
             if route == "/health":
@@ -354,34 +741,209 @@ class JobAppHandler(BaseHTTPRequestHandler):
         self._send_error_json("Ruta no encontrada", 404)
 
     def do_POST(self):
-        """Marca o desmarca una oferta como postulada."""
+        """Marca postuladas, lanza scraper/generación de CV y gestiona perfiles."""
+        self._bind_profile()
         parsed = urlparse(self.path)
         route = unquote(parsed.path)
 
+        if not self._post_same_origin():
+            return self._send_error_json("Origen no permitido", 403)
+
         try:
+            if route == "/api/config/perfil-activo":
+                payload, err = self._read_json()
+                if err:
+                    return self._send_error_json(err, 400)
+                return self._api_set_active_profile(payload)
+            if route == "/api/config/perfiles":
+                payload, err = self._read_json()
+                if err:
+                    return self._send_error_json(err, 400)
+                return self._api_create_profile(payload)
+            if route.startswith("/api/config/perfiles/"):
+                payload, err = self._read_json()
+                if err:
+                    return self._send_error_json(err, 400)
+                return self._api_profile_action(route[len("/api/config/perfiles/"):], payload)
             if route == "/api/apply":
-                try:
-                    length = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    length = 0
-                if length <= 0 or length > 1_000_000:
-                    return self._send_error_json("Cuerpo inválido", 400)
-                try:
-                    payload = json.loads(self.rfile.read(length).decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    return self._send_error_json("JSON inválido", 400)
+                payload, err = self._read_json()
+                if err:
+                    return self._send_error_json(err, 400)
                 return self._api_apply(payload)
+            if route == "/api/scrape":
+                payload, err = self._read_json()
+                if err:
+                    return self._send_error_json(err, 400)
+                return self._api_scrape(payload)
+            if route == "/api/generate-cv":
+                payload, err = self._read_json()
+                if err:
+                    return self._send_error_json(err, 400)
+                return self._api_generate_cv(payload)
+            if route == "/api/perfil/contacto":
+                payload, err = self._read_json()
+                if err:
+                    return self._send_error_json(err, 400)
+                return self._api_save_contact(payload)
+            if route == "/api/perfil/cv-base":
+                payload, err = self._read_json()
+                if err:
+                    return self._send_error_json(err, 400)
+                return self._api_save_cv_base(payload)
         except Exception as e:
             return self._send_error_json(f"Error interno: {e}", 500)
 
         self._send_error_json("Ruta no encontrada", 404)
 
     # -- endpoints ----------------------------------------------------------
+    def _api_get_config(self):
+        """GET /api/config -> perfil activo, lista de perfiles y settings."""
+        return self._send_json(profile_store.public_state())
+
+    def _api_set_active_profile(self, payload: dict):
+        """POST /api/config/perfil-activo {"id": "..."} -> cambia el perfil global."""
+        if tasks_running():
+            return self._send_error_json(
+                "Hay una búsqueda o generación de CV en curso; espera a que termine para cambiar de perfil.",
+                409,
+            )
+        pid = str(payload.get("id") or "").strip()
+        try:
+            profile_store.set_active(pid)
+        except ValueError as e:
+            return self._send_error_json(str(e), 400)
+        return self._send_json({"ok": True, **profile_store.public_state()})
+
+    def _api_create_profile(self, payload: dict):
+        """POST /api/config/perfiles -> crea un perfil (vacío o duplicado)."""
+        if tasks_running():
+            return self._send_error_json(
+                "Hay una búsqueda o generación de CV en curso; espera antes de crear perfiles.",
+                409,
+            )
+        nombre = str(payload.get("nombre") or "").strip()
+        duplicar_de = payload.get("duplicar_de") or None
+        copiar_datos = bool(payload.get("copiar_datos"))
+        activar = bool(payload.get("activar", True))
+        try:
+            rec = profile_store.create_profile(
+                nombre, duplicate_from=duplicar_de, copy_data=copiar_datos
+            )
+            if activar:
+                profile_store.set_active(rec["id"])
+        except ValueError as e:
+            return self._send_error_json(str(e), 400)
+        return self._send_json(
+            {"ok": True, "perfil": rec, **profile_store.public_state()}, status=201
+        )
+
+    def _api_profile_action(self, rest: str, payload: dict):
+        """POST /api/config/perfiles/<id>[/renombrar|/duplicar|/eliminar]."""
+        if tasks_running():
+            return self._send_error_json(
+                "Hay una búsqueda o generación de CV en curso; espera antes de modificar perfiles.",
+                409,
+            )
+        parts = rest.strip("/").split("/", 1)
+        pid = parts[0] if parts else ""
+        action = parts[1] if len(parts) > 1 else ""
+        if not pid:
+            return self._send_error_json("Falta el id del perfil", 400)
+        try:
+            if action == "renombrar":
+                rec = profile_store.update_profile(pid, {"nombre": payload.get("nombre")})
+                return self._send_json({"ok": True, "perfil": rec, **profile_store.public_state()})
+            if action == "duplicar":
+                rec = profile_store.duplicate_profile(
+                    pid,
+                    payload.get("nombre"),
+                    copy_data=bool(payload.get("copiar_datos")),
+                )
+                if payload.get("activar"):
+                    profile_store.set_active(rec["id"])
+                return self._send_json(
+                    {"ok": True, "perfil": rec, **profile_store.public_state()},
+                    status=201,
+                )
+            if action == "eliminar":
+                result = profile_store.delete_profile(pid)
+                return self._send_json({"ok": True, **result, **profile_store.public_state()})
+            if action == "":
+                profile_store.update_profile(pid, payload)
+                return self._send_json({"ok": True, **profile_store.public_state()})
+        except ValueError as e:
+            return self._send_error_json(str(e), 400)
+        return self._send_error_json("Acción de perfil no encontrada", 404)
+
+    def _api_get_profile(self):
+        """GET /api/perfil -> contacto resuelto (app -> secreto) y CV base."""
+        prof_dir = self.paths["dir"]
+        with PROFILE_LOCK:
+            contact, sources = perfil_store.resolve_contact(prof_dir, with_sources=True)
+            cv_text = perfil_store.read_cv_base(prof_dir)
+        warnings = re.findall(r"\[CONFIRMAR[^\]]*\]", cv_text)
+        return self._send_json({
+            "contact": contact,
+            "sources": sources,
+            "fields": list(perfil_store.CONTACT_FIELDS),
+            "cv_base": cv_text,
+            "confirm_warnings": warnings,
+            "perfil": {"id": self.profile.get("id"), "nombre": self.profile.get("nombre")},
+        })
+
+    def _api_save_contact(self, payload: dict):
+        """POST /api/perfil/contacto -> guarda contacto.app.json (ignorado por Git)."""
+        raw = payload.get("contact") if isinstance(payload.get("contact"), dict) else payload
+        updates: dict[str, str] = {}
+        for field in perfil_store.CONTACT_FIELDS:
+            if field not in raw:
+                continue
+            value = raw.get(field)
+            if isinstance(value, (dict, list)):
+                return self._send_error_json(f"Valor inválido para '{field}'", 400)
+            text = "" if value is None else str(value).strip()
+            if len(text) > 500:
+                return self._send_error_json(f"El campo '{field}' es demasiado largo", 400)
+            updates[field] = text
+        if not updates:
+            return self._send_error_json("No se recibieron campos de contacto", 400)
+
+        prof_dir = self.paths["dir"]
+        with PROFILE_LOCK:
+            perfil_store.write_app_contact(prof_dir, updates)
+            contact, sources = perfil_store.resolve_contact(prof_dir, with_sources=True)
+        return self._send_json({
+            "ok": True,
+            "contact": contact,
+            "sources": sources,
+            "message": "Datos de contacto guardados.",
+        })
+
+    def _api_save_cv_base(self, payload: dict):
+        """POST /api/perfil/cv-base -> guarda cv_base.md."""
+        text = payload.get("cv_base")
+        if not isinstance(text, str):
+            return self._send_error_json("Falta el contenido del CV base", 400)
+        if not text.strip():
+            return self._send_error_json("El CV base no puede estar vacío", 400)
+        if len(text) > 500_000:
+            return self._send_error_json("El CV base es demasiado largo", 400)
+
+        prof_dir = self.paths["dir"]
+        with PROFILE_LOCK:
+            perfil_store.write_cv_base(prof_dir, text)
+        warnings = re.findall(r"\[CONFIRMAR[^\]]*\]", text)
+        return self._send_json({
+            "ok": True,
+            "confirm_warnings": warnings,
+            "message": "CV base guardado.",
+        })
+
     def _api_jobs(self, query: dict):
         """GET /api/jobs?q=texto&only_cv=1&sort=fecha_desc -> lista de ofertas."""
         jobs = fetch_jobs(self.db_path)
         cv_index = scan_output(self.out_dir)
-        token_stats = load_token_stats()
+        token_stats = load_token_stats(self.paths["tokens"])
         applications = read_applications(self.apps_path)
 
         q = (query.get("q", [""])[0] or "").strip().lower()
@@ -434,9 +996,6 @@ class JobAppHandler(BaseHTTPRequestHandler):
                         if applications.get(str(j.get(COL_ID) or ""))
                     ),
                 },
-                "db": str(self.db_path),
-                "output": str(self.out_dir),
-                "applications": str(self.apps_path),
             }
         )
 
@@ -476,6 +1035,125 @@ class JobAppHandler(BaseHTTPRequestHandler):
             }
         )
 
+    def _api_scrape(self, payload: dict):
+        """POST /api/scrape {"limit": N} -> lanza el scraper en segundo plano."""
+        bus = self.profile.get("busqueda") or {}
+        default_limit = int(bus.get("limit") or profile_store.DEFAULT_SEARCH_LIMIT)
+        raw = payload.get("limit", default_limit)
+        max_limit = profile_store.MAX_SEARCH_LIMIT
+        if isinstance(raw, bool):
+            return self._send_error_json(f"La cantidad debe ser un entero entre 1 y {max_limit}", 400)
+        if isinstance(raw, float):
+            if not raw.is_integer():
+                return self._send_error_json(f"La cantidad debe ser un entero entre 1 y {max_limit}", 400)
+            raw = int(raw)
+        try:
+            limit = int(raw)
+        except (TypeError, ValueError):
+            return self._send_error_json(f"La cantidad debe ser un entero entre 1 y {max_limit}", 400)
+        if limit < 1 or limit > max_limit:
+            return self._send_error_json(f"La cantidad debe ser un entero entre 1 y {max_limit}", 400)
+
+        if not SCRAPER_SCRIPT.is_file():
+            return self._send_error_json("No se encontró linkedin_scraper.py", 500)
+
+        location = str(bus.get("location") or profile_store.DEFAULT_LOCATION)
+        keywords = [str(k) for k in (bus.get("keywords") or profile_store.DEFAULT_KEYWORDS)]
+
+        try:
+            total_jobs = len(fetch_jobs(self.db_path))
+        except Exception:
+            total_jobs = None
+
+        with SCRAPER_LOCK:
+            if SCRAPER_STATE["running"]:
+                return self._send_error_json("Ya hay una búsqueda en curso", 409)
+            SCRAPER_STATE.update(
+                running=True,
+                limit=limit,
+                started_at=now_iso(),
+                finished_at="",
+                returncode=None,
+                error="",
+                log=[f"Ejecutando scraper (cantidad={limit})..."],
+                total_jobs=total_jobs,
+            )
+
+        threading.Thread(
+            target=_run_scraper_task,
+            args=(self.db_path, limit, location, keywords),
+            daemon=True,
+        ).start()
+        return self._send_json(
+            {"ok": True, "status": state_snapshot(SCRAPER_STATE, SCRAPER_LOCK)},
+            status=202,
+        )
+
+    def _api_generate_cv(self, payload: dict):
+        """POST /api/generate-cv {"ids": [...]} -> genera CV de las ofertas seleccionadas."""
+        raw_ids = payload.get("ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            return self._send_error_json("Selecciona al menos una oferta", 400)
+
+        ids: list[str] = []
+        seen: set[str] = set()
+        for value in raw_ids:
+            job_id = str(value).strip()
+            if job_id and job_id not in seen:
+                seen.add(job_id)
+                ids.append(job_id)
+        if not ids:
+            return self._send_error_json("Selecciona al menos una oferta", 400)
+
+        missing_jobs = [job_id for job_id in ids if not fetch_job(self.db_path, job_id)]
+        if missing_jobs:
+            return self._send_error_json(
+                f"No existe(n) la(s) oferta(s): {', '.join(missing_jobs)}", 400
+            )
+
+        if not AGENT_SCRIPT.is_file():
+            return self._send_error_json("No se encontró agent.py", 500)
+        if not self.paths["cv_base"].is_file():
+            return self._send_error_json("No se encontró cv_base.md en el perfil activo", 500)
+
+        # Cada generación guarda una versión nueva si la oferta ya tenía CV.
+        pending = list(ids)
+        skipped: list[str] = []
+        profile_paths = dict(self.paths)
+        cv_settings = dict(self.profile.get("cv") or {})
+
+        with CV_LOCK:
+            if CV_STATE["running"]:
+                return self._send_error_json("Ya hay una generación de CV en curso", 409)
+            CV_STATE.update(
+                running=True,
+                ids=pending,
+                skipped=skipped,
+                generated=[],
+                failed=[],
+                started_at=now_iso(),
+                finished_at="",
+                returncode=None,
+                error="",
+                log=[f"Generando CV para {len(pending)} oferta(s)..."],
+            )
+
+        threading.Thread(
+            target=_run_cv_task,
+            args=(self.db_path, self.out_dir, pending, skipped, profile_paths, cv_settings),
+            daemon=True,
+        ).start()
+        message = f"Generando CV para {len(pending)} oferta(s)."
+        message += " Si ya tenían CV, se guardará una versión nueva."
+        return self._send_json(
+            {
+                "ok": True,
+                "message": message,
+                "status": state_snapshot(CV_STATE, CV_LOCK),
+            },
+            status=202,
+        )
+
     def _api_job(self, job_id: str):
         """GET /api/job/<id> -> oferta completa + lista de CVs generados."""
         job = fetch_job(self.db_path, job_id)
@@ -484,6 +1162,7 @@ class JobAppHandler(BaseHTTPRequestHandler):
 
         cv_index = scan_output(self.out_dir)
         cvs = cv_index.get(job_id, [])
+        versions = group_cv_versions(cvs)
         applications = read_applications(self.apps_path)
         application = applications.get(job_id)
 
@@ -496,7 +1175,7 @@ class JobAppHandler(BaseHTTPRequestHandler):
             if job.get(col) not in (None, "", [])
         ]
 
-        token_stats = load_token_stats()
+        token_stats = load_token_stats(self.paths["tokens"])
         job_tokens = token_stats.get(str(job.get(COL_ID) or ""), None)
 
         return self._send_json(
@@ -509,6 +1188,7 @@ class JobAppHandler(BaseHTTPRequestHandler):
                 "meta": meta,
                 "sections": sections,
                 "cvs": cvs,
+                "versions": versions,
                 "tokens": job_tokens,
                 "applied": bool(application),
                 "applied_at": (application or {}).get("applied_at", ""),
@@ -537,7 +1217,8 @@ class JobAppHandler(BaseHTTPRequestHandler):
             if not target:
                 return self._send_error_json("Ese CV no pertenece a esta oferta", 404)
         else:
-            target = cvs[0]
+            # Por defecto, la versión más nueva disponible (preferentemente .md).
+            target = next((c for c in cvs if c["ext"] == "md"), cvs[0])
 
         # Seguridad: el archivo debe estar dentro de la carpeta output/
         path = (self.out_dir / target["file"]).resolve()
@@ -563,7 +1244,7 @@ class JobAppHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(pdf)))
                 self.send_header(
                     "Content-Disposition",
-                    f'attachment; filename="{self._pdf_filename(job_id)}"',
+                    f'attachment; filename="{self._pdf_filename(job_id, target)}"',
                 )
                 self.end_headers()
                 self.wfile.write(pdf)
@@ -601,7 +1282,7 @@ class JobAppHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(pdf)))
                 self.send_header(
                     "Content-Disposition",
-                    f'attachment; filename="{self._pdf_filename(job_id)}"',
+                    f'attachment; filename="{self._pdf_filename(job_id, target)}"',
                 )
                 self.end_headers()
                 self.wfile.write(pdf)
@@ -683,21 +1364,29 @@ class JobAppHandler(BaseHTTPRequestHandler):
         except Exception:
             return None
 
-    def _pdf_filename(self, job_id: str) -> str:
-        """Nombre de descarga del PDF: cargo-empresa.pdf."""
+    def _pdf_filename(self, job_id: str, target: dict | None = None) -> str:
+        """Nombre de descarga del PDF: cargo-empresa.pdf (con -vN si es versión > 1)."""
         job = fetch_job(self.db_path, job_id)
         if not job:
-            return f"cv_{job_id}.pdf"
-        return cv_pdf_filename(
-            job.get(COL_TITLE) or f"cv_{job_id}",
-            job.get(COL_COMPANY) or "",
-            fallback=f"cv_{job_id}",
-        )
+            base = f"cv_{job_id}.pdf"
+        else:
+            base = cv_pdf_filename(
+                job.get(COL_TITLE) or f"cv_{job_id}",
+                job.get(COL_COMPANY) or "",
+                fallback=f"cv_{job_id}",
+            )
+        version = int((target or {}).get("version") or 1)
+        if version > 1:
+            stem = base[:-4] if base.lower().endswith(".pdf") else base
+            base = f"{stem}-v{version}.pdf"
+        return base
 
     def _cv_title(self, target: dict) -> str:
         """Título del documento HTML: el slug del nombre del archivo, limpio."""
         slug = (target.get("slug") or "").strip()
-        return slug or target.get("file", "CV")
+        title = slug or target.get("file", "CV")
+        version = int(target.get("version") or 1)
+        return f"{title} · v{version}" if version > 1 else title
 
     def _cv_subtitle(self, job_id: str) -> str:
         """Subtítulo del documento HTML: la empresa de la oferta."""
@@ -743,11 +1432,11 @@ def pick_port(host: str, port: int, max_try: int = 20) -> int:
 
 def main():
     p = argparse.ArgumentParser(description="App web para revisar ofertas vs CVs generados.")
-    p.add_argument("--db", default=str(DEFAULT_DB), help="Ruta de la base SQLite (empleos_santiago.db).")
-    p.add_argument("--output", default=str(DEFAULT_OUT), help="Carpeta con los CVs generados (output/).")
-    p.add_argument("--applications", default="",
-                   help="Archivo JSON donde se guarda el tick de postuladas. "
-                        "Por defecto: postulaciones.json junto a la base de datos.")
+    # Opciones heredadas: se aceptan por compatibilidad, pero los datos ahora
+    # se resuelven por perfil (ver perfiles/perfiles.json).
+    p.add_argument("--db", default="", help=argparse.SUPPRESS)
+    p.add_argument("--output", default="", help=argparse.SUPPRESS)
+    p.add_argument("--applications", default="", help=argparse.SUPPRESS)
     p.add_argument("--host", default="127.0.0.1", help="Host (usa 0.0.0.0 para exponer en la red local).")
     p.add_argument("--port", type=int, default=8000,
                    help="Puerto HTTP. Si está ocupado se usa el siguiente libre. Usa 0 para que el "
@@ -755,29 +1444,32 @@ def main():
     p.add_argument("--open", action="store_true", help="Abre el navegador automáticamente.")
     args = p.parse_args()
 
-    db_path = Path(args.db).resolve()
-    out_dir = Path(args.output).resolve()
-    apps_path = (
-        Path(args.applications).resolve() if args.applications
-        else db_path.parent / "postulaciones.json"
-    )
+    # Carga las claves del .env para que las tareas lanzadas desde la app
+    # (scraper y agente) encuentren las API keys sin exportarlas a mano.
+    load_env_file(BASE_DIR / ".env")
 
-    if not db_path.exists():
-        sys.exit(f"No existe la base de datos: {db_path}")
-    if not (db_path.parent / "linkedin_scraper.py").exists():
-        print("Aviso: no se encontró linkedin_scraper.py junto a la app (no es bloqueante).")
+    # Perfiles: la primera vez migra los datos sueltos de la raíz a perfiles/<id>/
+    # o crea un perfil vacío si no hay datos.
+    profile_store.ensure_profiles()
+    active = profile_store.get_active()
+    paths = profile_store.paths_for(active["id"])
+    paths["output"].mkdir(parents=True, exist_ok=True)
+    paths["logs"].mkdir(parents=True, exist_ok=True)
+    if not paths["db"].is_file():
+        profile_store.init_empty_db(paths["db"])
 
-    JobAppHandler.db_path = db_path
-    JobAppHandler.out_dir = out_dir
-    JobAppHandler.apps_path = apps_path
+    if args.db or args.output or args.applications:
+        print("Aviso: --db/--output/--applications se ignoran; los datos vienen del perfil activo.")
+
     JobAppHandler.web_dir = WEB_DIR
 
-    jobs = fetch_jobs(db_path)
-    cvs = scan_output(out_dir)
-    print(f"Base de datos : {db_path}  ({len(jobs)} ofertas)")
-    print(f"CVs generados : {out_dir}  ({sum(len(v) for v in cvs.values())} archivos, "
+    jobs = fetch_jobs(paths["db"])
+    cvs = scan_output(paths["output"])
+    print(f"Perfil activo : {active['nombre']} ({active['id']})")
+    print(f"Base de datos : {paths['db']}  ({len(jobs)} ofertas)")
+    print(f"CVs generados : {paths['output']}  ({sum(len(v) for v in cvs.values())} archivos, "
           f"{len(cvs)} ofertas con CV)")
-    print(f"Postulaciones : {apps_path}  ({len(read_applications(apps_path))} marcadas)")
+    print(f"Postulaciones : {paths['applications']}  ({len(read_applications(paths['applications']))} marcadas)")
 
     # Puerto: si el pedido está ocupado, se avisa y se toma el siguiente libre.
     port = pick_port(args.host, args.port)

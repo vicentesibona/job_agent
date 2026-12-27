@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configuración</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a22; --panel2:#1c212b; --line:#2a3040;
+    --text:#e6e9ef; --dim:#98a2b3; --accent:#4c8dff; --accent2:#7c5cff;
+    --ok:#2fbf71; --warn:#f2b544; --err:#ef5f5f;
+    --radius:10px;
+  }
+  *{box-sizing:border-box}
+  html,body{min-height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  header{
+    display:flex; align-items:center; gap:16px; padding:10px 16px;
+    background:var(--panel); border-bottom:1px solid var(--line);
+  }
+  header h1{font-size:15px; margin:0; font-weight:600; letter-spacing:.2px}
+  header h1 span{color:var(--dim); font-weight:400}
+  header .spacer{flex:1}
+  .btn{
+    font-size:12px; color:var(--dim); text-decoration:none; border:1px solid var(--line);
+    padding:6px 10px; border-radius:6px; background:var(--panel2); cursor:pointer;
+  }
+  .btn:hover{color:var(--text); border-color:var(--accent)}
+  main{max-width:980px; margin:0 auto; padding:22px 18px 60px; display:flex; flex-direction:column; gap:18px}
+  .tabs-nav{display:flex; gap:8px; flex-wrap:wrap}
+  .tab-btn{
+    font-size:12.5px; padding:8px 13px; border-radius:8px; border:1px solid var(--line);
+    background:var(--panel); color:var(--dim); cursor:pointer; font-weight:600;
+  }
+  .tab-btn:hover{color:var(--text); border-color:var(--accent)}
+  .tab-btn.active{color:var(--text); border-color:var(--accent); background:rgba(76,141,255,.16)}
+  .card{
+    background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
+    padding:18px;
+  }
+  .card-head{display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:6px}
+  .card h2{font-size:14px; margin:0; font-weight:600}
+  .card h3{font-size:13px; margin:0 0 9px; font-weight:600}
+  .card p.desc{margin:0 0 14px; color:var(--dim); font-size:12.5px}
+  .dirty{
+    font-size:11px; color:var(--warn); border:1px solid rgba(242,181,68,.4);
+    padding:1px 7px; border-radius:20px; background:rgba(242,181,68,.08);
+  }
+  .hidden{display:none !important}
+  .grid{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 16px}
+  @media (max-width:700px){ .grid{grid-template-columns:1fr} }
+  .field{display:flex; flex-direction:column; gap:4px}
+  .field label{font-size:12px; color:var(--dim); font-weight:600}
+  .field input, .field textarea, .field select{
+    width:100%; padding:8px 10px; border-radius:7px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); font-size:13px; outline:none;
+    font-family:inherit;
+  }
+  .field input:focus, .field textarea:focus, .field select:focus{border-color:var(--accent)}
+  .src{font-size:10.5px; color:var(--dim); min-height:14px}
+  .src.secret{color:#c3b5ff}
+  .src.app{color:#a9e8c4}
+  .actions-row{display:flex; align-items:center; gap:12px; margin-top:16px; flex-wrap:wrap}
+  .action-btn{
+    font-size:12.5px; padding:8px 14px; border-radius:7px; border:1px solid rgba(76,141,255,.45);
+    background:rgba(76,141,255,.16); color:#cfe0ff; cursor:pointer; font-weight:600;
+  }
+  .action-btn:hover:not(:disabled){border-color:var(--accent)}
+  .action-btn:disabled{opacity:.45; cursor:not-allowed}
+  .mini-btn{
+    font-size:11.5px; padding:5px 9px; border-radius:6px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); cursor:pointer;
+  }
+  .mini-btn:hover:not(:disabled){border-color:var(--accent)}
+  .mini-btn.danger{border-color:rgba(239,95,95,.45); color:#ffb3b3}
+  .mini-btn:disabled{opacity:.4; cursor:not-allowed}
+  .status{font-size:12px; color:var(--dim)}
+  .status.ok{color:#a9e8c4}
+  .status.error{color:#ffb3b3}
+  .warn-box{
+    background:rgba(242,181,68,.09); border:1px solid rgba(242,181,68,.35);
+    color:#f6d9a5; border-radius:8px; padding:9px 12px; margin:0 0 12px; font-size:12.5px;
+  }
+  .profile-row{
+    display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+    border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:8px;
+    background:var(--panel2);
+  }
+  .profile-row.active{border-color:rgba(47,191,113,.55); background:rgba(47,191,113,.06)}
+  .profile-main{display:flex; flex-direction:column; min-width:180px; flex:1}
+  .profile-name{font-weight:600; font-size:13.5px}
+  .profile-id{font-size:11px; color:var(--dim)}
+  .badge{
+    font-size:10.5px; padding:2px 8px; border-radius:20px; font-weight:600;
+    border:1px solid rgba(47,191,113,.5); background:rgba(47,191,113,.14); color:#a9e8c4;
+  }
+  .profile-actions{display:flex; gap:6px; flex-wrap:wrap; margin-left:auto}
+  .divider{border-top:1px solid var(--line); margin:18px 0}
+  .check{display:flex; align-items:center; gap:7px; font-size:12.5px; color:var(--dim); margin-top:10px; cursor:pointer}
+  .check input{accent-color:var(--accent)}
+  #cv-base{
+    min-height:440px; resize:vertical; line-height:1.55;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12.8px;
+    white-space:pre; overflow:auto;
+  }
+  #s-keywords{min-height:120px; resize:vertical; line-height:1.5}
+</style>
+</head>
+<body>
+<header>
+  <h1>Configuración <span>· <span id="active-profile-label">perfil…</span></span></h1>
+  <div class="spacer"></div>
+  <a class="btn" href="/">← Volver a ofertas</a>
+</header>
+
+<main>
+  <nav class="tabs-nav">
+    <button class="tab-btn active" data-tab="perfil" type="button">Perfil y CV base</button>
+    <button class="tab-btn" data-tab="perfiles" type="button">Perfiles</button>
+    <button class="tab-btn" data-tab="busqueda" type="button">Búsqueda de empleo</button>
+    <button class="tab-btn" data-tab="cvcfg" type="button">Generación de CV</button>
+  </nav>
+
+  <!-- ============ TAB: PERFIL Y CV BASE ============ -->
+  <div class="tab-panel" id="panel-perfil">
+    <section class="card">
+      <div class="card-head">
+        <h2>Datos de contacto</h2>
+        <span class="dirty hidden" id="contact-dirty">Cambios sin guardar</span>
+      </div>
+      <p class="desc">
+        Se guardan en <code>contacto.app.json</code> del perfil activo (ignorado por Git). Los
+        campos vacíos se completan desde <code>contacto.secret.json</code> del mismo perfil,
+        excepto <strong>GitHub</strong>: es opcional y si lo dejas vacío no se muestra en el CV.
+      </p>
+      <div class="grid">
+        <div class="field">
+          <label for="f-nombre">Nombre completo</label>
+          <input id="f-nombre" data-field="nombre" type="text" autocomplete="off">
+          <small class="src" id="src-nombre"></small>
+        </div>
+        <div class="field">
+          <label for="f-email">Email</label>
+          <input id="f-email" data-field="email" type="email" autocomplete="off">
+          <small class="src" id="src-email"></small>
+        </div>
+        <div class="field">
+          <label for="f-telefono">Teléfono</label>
+          <input id="f-telefono" data-field="telefono" type="text" autocomplete="off">
+          <small class="src" id="src-telefono"></small>
+        </div>
+        <div class="field">
+          <label for="f-ciudad">Ciudad</label>
+          <input id="f-ciudad" data-field="ciudad" type="text" autocomplete="off">
+          <small class="src" id="src-ciudad"></small>
+        </div>
+        <div class="field">
+          <label for="f-linkedin">LinkedIn</label>
+          <input id="f-linkedin" data-field="linkedin" type="text" autocomplete="off">
+          <small class="src" id="src-linkedin"></small>
+        </div>
+        <div class="field">
+          <label for="f-github">GitHub / Portafolio <small>(opcional)</small></label>
+          <input id="f-github" data-field="github" type="text" autocomplete="off" placeholder="Si no tienes, déjalo vacío">
+          <small class="src" id="src-github"></small>
+        </div>
+      </div>
+      <div class="actions-row">
+        <button class="action-btn" id="btn-save-contact" type="button">Guardar contacto</button>
+        <span class="status" id="contact-status"></span>
+      </div>
+    </section>
+
+    <section class="card" style="margin-top:18px">
+      <div class="card-head">
+        <h2>CV base</h2>
+        <span class="dirty hidden" id="cv-dirty">Cambios sin guardar</span>
+      </div>
+      <p class="desc">
+        Es la fuente de verdad que usa el agente para redactar cada CV adaptado.
+        Se guarda en <code>cv_base.md</code> del perfil activo.
+      </p>
+      <div class="warn-box hidden" id="cv-warning"></div>
+      <div class="field">
+        <label for="cv-base">Contenido de cv_base.md</label>
+        <textarea id="cv-base" spellcheck="false"></textarea>
+      </div>
+      <div class="actions-row">
+        <button class="action-btn" id="btn-save-cv" type="button">Guardar CV base</button>
+        <span class="status" id="cv-status"></span>
+      </div>
+    </section>
+  </div>
+
+  <!-- ============ TAB: PERFILES ============ -->
+  <div class="tab-panel hidden" id="panel-perfiles">
+    <section class="card">
+      <div class="card-head"><h2>Perfiles</h2></div>
+      <p class="desc">
+        Cada perfil tiene su propio CV base, contacto, base de empleos, postulaciones y CVs
+        generados. Hay un <strong>único perfil activo global</strong>: cambiarlo afecta a
+        todos los que usen la app (no hay autenticación).
+      </p>
+      <div id="profiles-list"></div>
+      <div class="divider"></div>
+      <h3>Crear perfil</h3>
+      <div class="grid">
+        <div class="field">
+          <label for="new-profile-name">Nombre del perfil</label>
+          <input id="new-profile-name" type="text" maxlength="80" placeholder="Ej: Usuario 1">
+        </div>
+        <div class="field">
+          <label for="new-profile-source">Basado en</label>
+          <select id="new-profile-source">
+            <option value="">Perfil vacío</option>
+          </select>
+        </div>
+      </div>
+      <label class="check">
+        <input type="checkbox" id="new-profile-copy-data">
+        Al duplicar, copiar también empleos, CVs y postulaciones
+      </label>
+      <label class="check">
+        <input type="checkbox" id="new-profile-activate" checked>
+        Activar el perfil al crearlo
+      </label>
+      <div class="actions-row">
+        <button class="action-btn" id="btn-create-profile" type="button">Crear perfil</button>
+        <span class="status" id="profiles-status"></span>
+      </div>
+    </section>
+  </div>
+
+  <!-- ============ TAB: BÚSQUEDA ============ -->
+  <div class="tab-panel hidden" id="panel-busqueda">
+    <section class="card">
+      <div class="card-head">
+        <h2>Búsqueda de empleo</h2>
+        <span class="dirty hidden" id="search-dirty">Cambios sin guardar</span>
+      </div>
+      <p class="desc">
+        Parámetros del botón <strong>Buscar ofertas</strong> para el perfil activo.
+        El límite también es el valor inicial que aparece en la barra lateral.
+      </p>
+      <div class="grid">
+        <div class="field">
+          <label for="s-location">Ubicación</label>
+          <input id="s-location" type="text" maxlength="200" placeholder="Santiago, Chile">
+        </div>
+        <div class="field">
+          <label for="s-limit">Límite por defecto de ofertas (1–100)</label>
+          <input id="s-limit" type="number" min="1" max="100" step="1">
+        </div>
+      </div>
+      <div class="field" style="margin-top:12px">
+        <label for="s-keywords">Palabras clave (una por línea)</label>
+        <textarea id="s-keywords" spellcheck="false" placeholder="Data Scientist&#10;Machine Learning Engineer"></textarea>
+      </div>
+      <div class="actions-row">
+        <button class="action-btn" id="btn-save-search" type="button">Guardar búsqueda</button>
+        <span class="status" id="search-status"></span>
+      </div>
+    </section>
+  </div>
+
+  <!-- ============ TAB: GENERACIÓN DE CV ============ -->
+  <div class="tab-panel hidden" id="panel-cvcfg">
+    <section class="card">
+      <div class="card-head">
+        <h2>Generación de CV</h2>
+        <span class="dirty hidden" id="cvcfg-dirty">Cambios sin guardar</span>
+      </div>
+      <p class="desc">
+        Proveedor y modelo del redactor y del auditor para el perfil activo. Las claves de API
+        siguen viniendo del archivo <code>.env</code> del proyecto.
+      </p>
+      <div class="grid">
+        <div class="field">
+          <label for="w-provider">Proveedor del redactor</label>
+          <select id="w-provider"></select>
+        </div>
+        <div class="field">
+          <label for="w-model">Modelo del redactor</label>
+          <input id="w-model" type="text" maxlength="120" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="r-provider">Proveedor del auditor</label>
+          <select id="r-provider"></select>
+        </div>
+        <div class="field">
+          <label for="r-model">Modelo del auditor</label>
+          <input id="r-model" type="text" maxlength="120" autocomplete="off">
+        </div>
+      </div>
+      <div class="actions-row">
+        <button class="action-btn" id="btn-save-cvcfg" type="button">Guardar configuración de CV</button>
+        <span class="status" id="cvcfg-status"></span>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const FIELDS = ["nombre", "email", "telefono", "ciudad", "linkedin", "github"];
+const SOURCE_LABELS = {
+  app: "Guardado en la app",
+  secret: "Respaldo: contacto.secret.json",
+  vacio: "Sin dato",
+};
+let cfg = null;
+let activeProfile = null;
+let contactDirty = false;
+let cvDirty = false;
+let searchDirty = false;
+let cvcfgDirty = false;
+
+const $ = s => document.querySelector(s);
+
+function escapeHtml(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+async function api(url, options){
+  const r = await fetch(url, options);
+  let data = {};
+  try{ data = await r.json(); }catch(e){}
+  if(!r.ok) throw new Error(data.error || r.statusText || ('HTTP ' + r.status));
+  return data;
+}
+
+function postJson(url, payload){
+  return api(url, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+}
+
+function showStatus(id, text, type){
+  const el = $(id);
+  if(!el) return;
+  el.textContent = text || '';
+  el.className = 'status' + (type ? ' ' + type : '');
+}
+
+function setDirty(kind, value){
+  if(kind === 'contact') contactDirty = value;
+  else if(kind === 'cv') cvDirty = value;
+  else if(kind === 'search') searchDirty = value;
+  else if(kind === 'cvcfg') cvcfgDirty = value;
+  const map = {contact:'#contact-dirty', cv:'#cv-dirty', search:'#search-dirty', cvcfg:'#cvcfg-dirty'};
+  const el = $(map[kind]);
+  if(el) el.classList.toggle('hidden', !value);
+}
+
+/* ---------- Pestañas ---------- */
+function activateTab(tab, focus){
+  document.querySelectorAll('.tab-btn').forEach(b=>{
+    b.classList.toggle('active', b.dataset.tab === tab);
+  });
+  document.querySelectorAll('.tab-panel').forEach(p=>{
+    p.classList.toggle('hidden', p.id !== 'panel-' + tab);
+  });
+  if(focus) history.replaceState(null, '', '#' + tab);
+}
+document.querySelectorAll('.tab-btn').forEach(btn=>{
+  btn.addEventListener('click', ()=>activateTab(btn.dataset.tab, true));
+});
+
+/* ---------- Perfil / contacto / CV base ---------- */
+function renderSources(sources){
+  for(const f of FIELDS){
+    const el = $('#src-' + f);
+    const src = (sources && sources[f]) || 'vacio';
+    el.textContent = SOURCE_LABELS[src] || src;
+    el.className = 'src ' + src;
+  }
+}
+
+function renderWarnings(warnings){
+  const box = $('#cv-warning');
+  if(warnings && warnings.length){
+    box.innerHTML = '<b>⚠ Hay ' + warnings.length +
+      ' marca(s) [CONFIRMAR ...] sin resolver.</b> El agente no generará CVs hasta que las elimines.';
+    box.classList.remove('hidden');
+  }else{
+    box.classList.add('hidden');
+    box.textContent = '';
+  }
+}
+
+function applyContact(contact, sources){
+  for(const f of FIELDS){
+    $('#f-' + f).value = (contact && contact[f]) || '';
+  }
+  renderSources(sources);
+}
+
+function setCvWarningsFromText(text){
+  const warnings = text.match(/\[CONFIRMAR[^\]]*\]/g) || [];
+  renderWarnings(warnings);
+}
+
+async function loadProfile(){
+  try{
+    const data = await api('/api/perfil');
+    applyContact(data.contact, data.sources);
+    $('#cv-base').value = data.cv_base || '';
+    setCvWarningsFromText(data.cv_base || '');
+    setDirty('contact', false);
+    setDirty('cv', false);
+  }catch(e){
+    showStatus('#contact-status', 'No se pudo cargar el perfil: ' + e.message, 'error');
+    showStatus('#cv-status', 'No se pudo cargar el CV base: ' + e.message, 'error');
+  }
+}
+
+for(const f of FIELDS){
+  $('#f-' + f).addEventListener('input', ()=>{
+    setDirty('contact', true);
+    showStatus('#contact-status', 'Cambios sin guardar', '');
+  });
+}
+$('#cv-base').addEventListener('input', ()=>{
+  setDirty('cv', true);
+  showStatus('#cv-status', 'Cambios sin guardar', '');
+  setCvWarningsFromText($('#cv-base').value);
+});
+
+$('#btn-save-contact').addEventListener('click', async ()=>{
+  const btn = $('#btn-save-contact');
+  const payload = {};
+  for(const f of FIELDS) payload[f] = $('#f-' + f).value.trim();
+  btn.disabled = true;
+  showStatus('#contact-status', 'Guardando…', '');
+  try{
+    const data = await postJson('/api/perfil/contacto', payload);
+    applyContact(data.contact, data.sources);
+    setDirty('contact', false);
+    showStatus('#contact-status', '✓ Datos guardados en el perfil activo.', 'ok');
+  }catch(e){
+    showStatus('#contact-status', '⚠ ' + e.message, 'error');
+  }finally{
+    btn.disabled = false;
+  }
+});
+
+$('#btn-save-cv').addEventListener('click', async ()=>{
+  const btn = $('#btn-save-cv');
+  const text = $('#cv-base').value;
+  btn.disabled = true;
+  showStatus('#cv-status', 'Guardando…', '');
+  try{
+    const data = await postJson('/api/perfil/cv-base', {cv_base: text});
+    setDirty('cv', false);
+    renderWarnings(data.confirm_warnings || []);
+    showStatus('#cv-status', '✓ CV base guardado.', 'ok');
+  }catch(e){
+    showStatus('#cv-status', '⚠ ' + e.message, 'error');
+  }finally{
+    btn.disabled = false;
+  }
+});
+
+/* ---------- Configuración de perfiles ---------- */
+function setActiveLabel(){
+  if(activeProfile){
+    $('#active-profile-label').textContent = activeProfile.nombre + ' (' + activeProfile.id + ')';
+  }
+}
+
+function applyConfigState(data){
+  if(!data) return;
+  cfg = {
+    activo: data.activo,
+    perfiles: data.perfiles,
+    proveedores: data.proveedores,
+  };
+  activeProfile = cfg.activo;
+  setActiveLabel();
+  renderProfiles();
+  fillNewProfileSources();
+  fillSettings();
+  fillProviderSelects();
+}
+
+function renderProfiles(){
+  const list = $('#profiles-list');
+  list.innerHTML = '';
+  if(!cfg || !cfg.perfiles) return;
+  for(const p of cfg.perfiles){
+    const isActive = cfg.activo && p.id === cfg.activo.id;
+    const row = document.createElement('div');
+    row.className = 'profile-row' + (isActive ? ' active' : '');
+    row.innerHTML =
+      '<div class="profile-main">' +
+        '<span class="profile-name"></span>' +
+        '<span class="profile-id"></span>' +
+      '</div>' +
+      (isActive ? '<span class="badge">Activo</span>' : '') +
+      '<div class="profile-actions">' +
+        (isActive ? '' : '<button class="mini-btn" data-act="activate" type="button">Activar</button>') +
+        '<button class="mini-btn" data-act="rename" type="button">Renombrar</button>' +
+        '<button class="mini-btn" data-act="duplicate" type="button">Duplicar</button>' +
+        '<button class="mini-btn danger" data-act="delete" type="button">Eliminar</button>' +
+      '</div>';
+    row.querySelector('.profile-name').textContent = p.nombre;
+    row.querySelector('.profile-id').textContent = 'id: ' + p.id;
+    const delBtn = row.querySelector('[data-act="delete"]');
+    if(delBtn) delBtn.disabled = cfg.perfiles.length <= 1;
+    row.querySelectorAll('button[data-act]').forEach(btn=>{
+      btn.addEventListener('click', ()=>{
+        const act = btn.dataset.act;
+        if(act === 'activate') activateProfile(p);
+        else if(act === 'rename') renameProfile(p);
+        else if(act === 'duplicate') duplicateProfile(p);
+        else if(act === 'delete') deleteProfile(p);
+      });
+    });
+    list.appendChild(row);
+  }
+  fillNewProfileSources();
+}
+
+function fillNewProfileSources(){
+  const sel = $('#new-profile-source');
+  if(!sel || !cfg) return;
+  const current = sel.value;
+  sel.innerHTML = '<option value="">Perfil vacío</option>';
+  for(const p of cfg.perfiles){
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.nombre + ' (' + p.id + ')';
+    sel.appendChild(opt);
+  }
+  if([...sel.options].some(o=>o.value === current)) sel.value = current;
+}
+
+async function activateProfile(p){
+  if(!confirm(`¿Activar el perfil "${p.nombre}" para toda la app?`)) return;
+  try{
+    showStatus('#profiles-status', 'Activando…', '');
+    await postJson('/api/config/perfil-activo', {id: p.id});
+    location.reload();
+  }catch(e){
+    showStatus('#profiles-status', '⚠ ' + e.message, 'error');
+  }
+}
+
+async function renameProfile(p){
+  const nombre = prompt('Nuevo nombre del perfil:', p.nombre);
+  if(nombre === null) return;
+  const clean = nombre.trim();
+  if(!clean){ showStatus('#profiles-status', '⚠ El nombre no puede estar vacío', 'error'); return; }
+  try{
+    const data = await postJson('/api/config/perfiles/' + encodeURIComponent(p.id) + '/renombrar', {nombre: clean});
+    applyConfigState(data);
+    showStatus('#profiles-status', '✓ Perfil renombrado.', 'ok');
+  }catch(e){
+    showStatus('#profiles-status', '⚠ ' + e.message, 'error');
+  }
+}
+
+async function duplicateProfile(p){
+  const nombre = prompt('Nombre del nuevo perfil (copia de "' + p.nombre + '"):', 'Copia de ' + p.nombre);
+  if(nombre === null) return;
+  const clean = nombre.trim();
+  if(!clean){ showStatus('#profiles-status', '⚠ El nombre no puede estar vacío', 'error'); return; }
+  const copiarDatos = confirm(
+    '¿Copiar también los datos de "' + p.nombre + '"?\n\n' +
+    'Aceptar = copiar empleos, CVs y postulaciones.\n' +
+    'Cancelar = copiar solo CV base, contacto y configuración.'
+  );
+  try{
+    const data = await postJson('/api/config/perfiles/' + encodeURIComponent(p.id) + '/duplicar', {
+      nombre: clean, copiar_datos: copiarDatos, activar: false
+    });
+    applyConfigState(data);
+    showStatus('#profiles-status', '✓ Perfil duplicado: ' + clean, 'ok');
+  }catch(e){
+    showStatus('#profiles-status', '⚠ ' + e.message, 'error');
+  }
+}
+
+async function deleteProfile(p){
+  if(!confirm('¿Eliminar el perfil "' + p.nombre + '" (' + p.id + ')?\n\nSe borrarán su CV base, contacto, base de empleos y CVs generados. Esta acción no se puede deshacer.')) return;
+  try{
+    const data = await postJson('/api/config/perfiles/' + encodeURIComponent(p.id) + '/eliminar', {});
+    const wasActive = cfg && cfg.activo && cfg.activo.id === p.id;
+    applyConfigState(data);
+    showStatus('#profiles-status', '✓ Perfil eliminado.', 'ok');
+    if(wasActive) location.reload();
+  }catch(e){
+    showStatus('#profiles-status', '⚠ ' + e.message, 'error');
+  }
+}
+
+$('#btn-create-profile').addEventListener('click', async ()=>{
+  const nombre = $('#new-profile-name').value.trim();
+  if(!nombre){ showStatus('#profiles-status', '⚠ Escribe un nombre para el perfil', 'error'); return; }
+  const source = $('#new-profile-source').value;
+  const copyData = $('#new-profile-copy-data').checked;
+  const activar = $('#new-profile-activate').checked;
+  const btn = $('#btn-create-profile');
+  btn.disabled = true;
+  showStatus('#profiles-status', 'Creando perfil…', '');
+  try{
+    const data = await postJson('/api/config/perfiles', {
+      nombre, duplicar_de: source || null, copiar_datos: copyData, activar
+    });
+    if(activar){
+      location.reload();
+      return;
+    }
+    applyConfigState(data);
+    $('#new-profile-name').value = '';
+    showStatus('#profiles-status', '✓ Perfil creado: ' + nombre, 'ok');
+  }catch(e){
+    showStatus('#profiles-status', '⚠ ' + e.message, 'error');
+  }finally{
+    btn.disabled = false;
+  }
+});
+
+/* ---------- Búsqueda de empleo ---------- */
+function fillSettings(){
+  if(!activeProfile) return;
+  const bus = activeProfile.busqueda || {};
+  $('#s-location').value = bus.location || '';
+  $('#s-limit').value = bus.limit || 5;
+  $('#s-keywords').value = (bus.keywords || []).join('\n');
+  setDirty('search', false);
+  const cv = activeProfile.cv || {};
+  $('#w-model').value = cv.writer_model || '';
+  $('#r-model').value = cv.review_model || '';
+  setDirty('cvcfg', false);
+}
+
+for(const id of ['#s-location','#s-limit','#s-keywords']){
+  $(id).addEventListener('input', ()=>{
+    setDirty('search', true);
+    showStatus('#search-status', 'Cambios sin guardar', '');
+  });
+}
+for(const id of ['#w-model','#r-model']){
+  $(id).addEventListener('input', ()=>{
+    setDirty('cvcfg', true);
+    showStatus('#cvcfg-status', 'Cambios sin guardar', '');
+  });
+}
+
+$('#btn-save-search').addEventListener('click', async ()=>{
+  if(!activeProfile) return;
+  const btn = $('#btn-save-search');
+  const keywords = $('#s-keywords').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  const limit = Number($('#s-limit').value);
+  const payload = {
+    busqueda: {
+      location: $('#s-location').value.trim(),
+      keywords,
+      limit,
+    }
+  };
+  btn.disabled = true;
+  showStatus('#search-status', 'Guardando…', '');
+  try{
+    const data = await postJson('/api/config/perfiles/' + encodeURIComponent(activeProfile.id), payload);
+    applyConfigState(data);
+    showStatus('#search-status', '✓ Búsqueda guardada.', 'ok');
+  }catch(e){
+    showStatus('#search-status', '⚠ ' + e.message, 'error');
+  }finally{
+    btn.disabled = false;
+  }
+});
+
+/* ---------- Generación de CV ---------- */
+function fillProviderSelects(){
+  if(!cfg || !cfg.proveedores) return;
+  const wSel = $('#w-provider');
+  const rSel = $('#r-provider');
+  const fill = (sel, values, current) => {
+    sel.innerHTML = '';
+    for(const v of values){
+      const opt = document.createElement('option');
+      opt.value = v;
+      opt.textContent = v;
+      sel.appendChild(opt);
+    }
+    if(current && !values.includes(current)){
+      const opt = document.createElement('option');
+      opt.value = current;
+      opt.textContent = current;
+      sel.appendChild(opt);
+    }
+    if(current) sel.value = current;
+  };
+  const cv = (activeProfile && activeProfile.cv) || {};
+  fill(wSel, cfg.proveedores.writer || [], cv.writer_provider);
+  fill(rSel, cfg.proveedores.review || [], cv.review_provider);
+}
+
+for(const id of ['#w-provider','#r-provider']){
+  $(id).addEventListener('change', ()=>{
+    setDirty('cvcfg', true);
+    showStatus('#cvcfg-status', 'Cambios sin guardar', '');
+  });
+}
+
+$('#btn-save-cvcfg').addEventListener('click', async ()=>{
+  if(!activeProfile) return;
+  const btn = $('#btn-save-cvcfg');
+  const payload = {
+    cv: {
+      writer_provider: $('#w-provider').value,
+      writer_model: $('#w-model').value.trim(),
+      review_provider: $('#r-provider').value,
+      review_model: $('#r-model').value.trim(),
+    }
+  };
+  btn.disabled = true;
+  showStatus('#cvcfg-status', 'Guardando…', '');
+  try{
+    const data = await postJson('/api/config/perfiles/' + encodeURIComponent(activeProfile.id), payload);
+    applyConfigState(data);
+    showStatus('#cvcfg-status', '✓ Configuración de CV guardada.', 'ok');
+  }catch(e){
+    showStatus('#cvcfg-status', '⚠ ' + e.message, 'error');
+  }finally{
+    btn.disabled = false;
+  }
+});
+
+window.addEventListener('beforeunload', e=>{
+  if(contactDirty || cvDirty || searchDirty || cvcfgDirty){
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
+/* ---------- Arranque ---------- */
+async function init(){
+  try{
+    const data = await api('/api/config');
+    applyConfigState(data);
+  }catch(e){
+    showStatus('#profiles-status', 'No se pudo cargar la configuración: ' + e.message, 'error');
+  }
+  await loadProfile();
+  const hash = location.hash.replace('#','');
+  if(['perfil','perfiles','busqueda','cvcfg'].includes(hash)) activateTab(hash, false);
+}
+init();
+</script>
+</body>
+</html>

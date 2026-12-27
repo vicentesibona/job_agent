@@ -42,6 +42,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 # StateGraph = constructor del grafo; START y END = nodos especiales de inicio y fin.
 from langgraph.graph import END, START, StateGraph
 
+import perfil_store  # datos de contacto (app -> secreto solo si está vacío)
 import render  # diseño HTML/PDF (archivo render.py)
 
 # ----------------------------------------------------------------------------
@@ -51,7 +52,7 @@ import render  # diseño HTML/PDF (archivo render.py)
 # El LLM nunca lo ve ni lo modifica: lo agrega el código al final (ver main()).
 CONTACT_HEADER = """# [NOMBRE COMPLETO]
 
-[EMAIL] | [TELÉFONO] | [CIUDAD, PAÍS] | [LINKEDIN] | [GITHUB / PORTAFOLIO]
+[EMAIL] | [TELÉFONO] | [CIUDAD, PAÍS] | [LINKEDIN] | <GitHub opcional>
 
 ---
 """
@@ -85,6 +86,21 @@ VERACIDAD (lo más importante)
 - Puedes reordenar, priorizar, reformular, omitir lo irrelevante y usar la terminología
   de la oferta SOLO para describir algo que el CV base ya demuestra.
 
+VOZ Y PERSONA GRAMATICAL (OBLIGATORIO)
+- Escribe TODO el CV en PRIMERA PERSONA singular: Perfil Profesional, Experiencia
+  Laboral, logros y cualquier otra sección. No uses tercera persona (verbos como
+  "Implementó", "Gestionó" ni "él"/"ella") ni segunda persona.
+- Convierte a primera persona lo que en el CV base esté en tercera persona, sin
+  cambiar los hechos: "Implementó X" → "Implementé X"; "Gestionó Y" → "Gestioné Y";
+  "Se encuentra cursando..." → "Me encuentro cursando...".
+- Verbos de logros en primera persona singular: "Implementé", "Diseñé", "Gestioné",
+  "Coordiné", "Impulsé", "Fortalecí", "Lideré", "Logré", "Desarrollé", "Analicé",
+  "Optimicé", "Estandaricé", "Negocié", "Articulé", "Definí", "Supervisé".
+- No mezcles personas: si una frase empieza en primera persona, todo el CV sigue igual.
+- Si el CV es en inglés, usa primera persona ("I implemented...", "I managed...") o,
+  si suena más natural en un CV, viñetas impersonales en pasado ("Implemented...");
+  evita la tercera persona ("He implemented...", "She managed...").
+
 FLEXIBILIDAD CON REQUISITOS TÉCNICOS (equivalencias)
 - Si la oferta pide una tecnología que el CV base no menciona, pero el CV base SÍ tiene
   una alternativa equivalente (misma categoría y función), inclúyela en la sección
@@ -109,10 +125,10 @@ CONTENIDO (que no se vea plano)
   comunicación de resultados), solo si el CV base lo dice. (3) Qué rol buscas, alineado
   con el cargo de la oferta. Sin frases vacías como "apasionado", "orientado a resultados",
   "drive innovation".
-- Experiencia: viñetas con verbo de acción fuerte + qué se hizo + cómo (técnica o
-  herramienta) + resultado o impacto, en 1-3 líneas. Más viñetas en los cargos más
-  recientes o relevantes (hasta 4-5), menos en los antiguos. Cada viñeta debe aportar
-  algo distinto; evita repetir la misma idea o verbos iguales seguidos.
+- Experiencia: viñetas en primera persona con verbo de acción fuerte + qué se hizo +
+  cómo (técnica o herramienta) + resultado o impacto, en 1-3 líneas. Más viñetas en los
+  cargos más recientes o relevantes (hasta 4-5), menos en los antiguos. Cada viñeta debe
+  aportar algo distinto; evita repetir la misma idea o verbos iguales seguidos.
 - Mantén las cifras del CV base exactamente como están.
 - Ordena tecnologías y viñetas por relevancia para la oferta, lo más relevante primero.
 - El CV completo debe caber en ~2 páginas.
@@ -142,6 +158,14 @@ FORMATO MARKDOWN EXACTO (un programa lo convierte en diseño; no cambies la estr
   "**[Título]**" en una línea,
   "[Institución], [años]" en la siguiente,
   y "[Distinción o mención]" en otra línea, solo si el CV base la indica.
+- Formación Académica ampliada (opcional, solo con lo que diga el CV base): si el CV
+  base trae información extra del programa (áreas o contenidos, cursos, proyectos,
+  tesis, titulación prevista, menciones), añade debajo de esa entrada 1-3 viñetas
+  "- ..." breves con lo más relevante para la oferta. Incluye también diplomados,
+  cursos o certificaciones que el CV base liste (p. ej. una sección "Formación
+  complementaria") como entradas dentro de Formación Académica con la misma
+  estructura, sin crear una sección aparte. No inventes cursos, contenidos, proyectos
+  ni fechas; si no hay información extra, deja la entrada compacta.
 - Idiomas: una viñeta por idioma, "- [Idioma]: [nivel]".
 - Sin tablas, imágenes, emojis ni HTML. Máximo ~2 páginas.
 
@@ -168,7 +192,7 @@ contenido, rellénalo con hechos del CV base):
 
 **Logros:**
 
-- [verbo de acción + qué + cómo + resultado]
+- [Verbo de acción en 1.ª persona + qué + cómo + resultado]
 
 ---
 
@@ -176,6 +200,8 @@ contenido, rellénalo con hechos del CV base):
 **[Título]**
 [Institución], [años]
 [Distinción]
+
+- [Área, contenido, curso o proyecto del CV base, solo si existe]
 
 ---
 
@@ -206,10 +232,18 @@ NO marques como problema (están permitidos por las reglas de redacción):
 - El Perfil Profesional y el objetivo laboral alineados al cargo de la oferta (por ejemplo,
   decir que busca un rol de "Analytics Consultant" aunque el CV base nombre otro rol),
   siempre que no se inventen empleos, fechas, experiencias ni cifras.
+- Ampliar la sección Formación Académica con áreas, contenidos, cursos, proyectos, tesis
+  o distinciones que SÍ estén en el CV base, e incluir diplomados o cursos de formación
+  complementaria presentes en el CV base. (Sí marcar si esas ampliaciones no aparecen
+  en el CV base.)
 
 SÍ debes marcar: presentar la tecnología de la oferta como experiencia directa (ej. "5 años
 de AWS" si el CV base no lo respalda), equivalencias cuya tecnología real NO está en el CV
-base, o cualquier nivel de dominio que el CV base no indique.
+base, cualquier nivel de dominio que el CV base no indique, y cualquier frase escrita en
+tercera persona ("él", "ella", o verbos conjugados en tercera persona como "Implementó",
+"Gestionó", "Trabajó", "Logró"). El CV completo debe estar en PRIMERA PERSONA; si
+encuentras tercera persona, indícalo como problema y pide reescribirlo en primera persona
+(ej. "Implementó" → "Implementé", "Se encuentra" → "Me encuentro").
 
 Responde EXCLUSIVAMENTE con JSON válido, sin texto extra:
 {"ok": true|false, "issues": ["problema 1", "problema 2"]}"""
@@ -546,6 +580,22 @@ LEVEL_RE = re.compile(
 # Porcentajes: "15%", "15 %", "7,5 %"
 PCT_RE = re.compile(r"\d+(?:[.,]\d+)?\s?%")
 
+# Tercera persona en español (pronombres y pretéritos en 3.ª persona), para
+# verificar que el CV quede en primera persona. Se evitan formas ambiguas.
+_THIRD_PERSON_ES_RE = re.compile(
+    r"\b(?:él|ella|ellos|ellas|"
+    r"implementó|gestionó|diseñó|coordinó|impulsó|lideró|logró|trabajó|desarrolló|"
+    r"fortaleció|articuló|negoció|definió|analizó|optimizó|supervisó|ejecutó|creó|"
+    r"elaboró|presentó|participó|colaboró|apoyó|encabezó|dirigió|rediseñó|estandarizó|"
+    r"priorizó|monitoreó|promovió|alcanzó|mejoró|construyó|instauró|consolidó|capacitó|"
+    r"evaluó|identificó|estableció|levantó|automatizó|migró|integró|transformó|aumentó|"
+    r"disminuyó|generó|preparó|realizó|aprendió|completó|propuso|obtuvo|redujo|hizo|"
+    r"tuvo|se encuentra)\b",
+    re.I,
+)
+# Tercera persona en inglés (pronombres personales/posesivos).
+_THIRD_PERSON_EN_RE = re.compile(r"\b(?:he|she|they|him|her|his|their)\b", re.I)
+
 # Perfil Profesional: ~200 palabras con ±15% de margen (170-230).
 PROFILE_TARGET_WORDS = 170
 PROFILE_WORD_TOLERANCE = 0.15
@@ -714,11 +764,27 @@ def scrub_levels(cv_body: str, base_cv: str) -> str:
     return re.sub(r"[ \t]+([,.;:])", r"\1", re.sub(r"[ \t]{2,}", " ", cleaned))
 
 
+def third_person_issues(cv_body: str) -> List[str]:
+    """Avisa si el CV usa tercera persona; debe redactarse en primera persona."""
+    found = [m.group(0) for m in _THIRD_PERSON_ES_RE.finditer(cv_body)]
+    found += [m.group(0) for m in _THIRD_PERSON_EN_RE.finditer(cv_body)]
+    if not found:
+        return []
+    terms = list(dict.fromkeys(found))[:8]
+    return [
+        "El CV debe estar escrito en primera persona; se detectó tercera persona: "
+        + ", ".join(f'"{t}"' for t in terms)
+        + ". Reescribe esas frases en primera persona (p. ej. \"Implementó\" → "
+        "\"Implementé\", \"Se encuentra\" → \"Me encuentro\")."
+    ]
+
+
 def rule_based_issues(base_cv: str, cv_body: str) -> List[str]:
     """
     Problemas detectables sin LLM:
       - niveles de dominio ("Expert in", "(Advanced)") que el CV base no menciona
       - porcentajes que no aparecen en el CV base (cifras alteradas o inventadas)
+      - tercera persona (el CV debe estar en primera persona)
       - Perfil Profesional fuera del rango de ~200 palabras
       - Experiencia Laboral que no va en orden cronológico inverso
     """
@@ -733,6 +799,7 @@ def rule_based_issues(base_cv: str, cv_body: str) -> List[str]:
             issues.append(f"La cifra {p} no aparece en el CV base. Usa solo cifras del CV base, tal cual.")
     issues += profile_word_issues(cv_body)
     issues += experience_order_issues(cv_body)
+    issues += third_person_issues(cv_body)
     return issues
 
 
@@ -914,7 +981,7 @@ entrevista sin faltar jamás a la verdad.
 # ----------------------------------------------------------------------------
 # BASE DE DATOS SQLITE
 # ----------------------------------------------------------------------------
-def fetch_rows(db_path: str, table: str, query: str | None):
+def fetch_rows(db_path: str, table: str, query: str | None, params=None):
     """
     Lee las ofertas de la base de datos y las entrega UNA POR UNA (generador).
 
@@ -931,7 +998,7 @@ def fetch_rows(db_path: str, table: str, query: str | None):
     conn.row_factory = sqlite3.Row   # permite convertir cada fila a diccionario
     try:
         sql = query or f'SELECT * FROM "{table}"'
-        for row in conn.execute(sql):
+        for row in conn.execute(sql, params or ()):
             yield dict(row)          # entrega una fila y "pausa" hasta que se pida la siguiente
     finally:
         conn.close()                 # siempre cierra la conexión, aunque haya errores
@@ -968,6 +1035,27 @@ def slugify(text: str, max_len: int = 40) -> str:
     """
     text = re.sub(r"[^\w\-]+", "_", str(text), flags=re.UNICODE).strip("_")
     return text[:max_len] or "sin_titulo"
+
+
+def next_version_stem(out_dir: Path, job_id, title) -> str:
+    """
+    Devuelve el nombre base (sin extensión) para un CV nuevo sin pisar los
+    anteriores. La primera versión usa `cv_{id}_{slug}`; las siguientes
+    agregan `_v2`, `_v3`, ... según la versión más alta ya guardada para esa oferta.
+    """
+    base = f"cv_{job_id}_{slugify(title)}"
+    max_v = 0
+    if out_dir.is_dir():
+        prefix_re = re.compile(rf"^cv_{re.escape(str(job_id))}(?:_|\.)", re.I)
+        for p in out_dir.iterdir():
+            if not p.is_file() or not prefix_re.match(p.name):
+                continue
+            m = re.search(r"_v(\d+)$", p.stem, re.I)
+            v = int(m.group(1)) if m else 1
+            max_v = max(max_v, v)
+    if max_v == 0:
+        return base
+    return f"{base}_v{max_v + 1}"
 
 
 # ----------------------------------------------------------------------------
@@ -1095,12 +1183,21 @@ def main():
     # Entradas
     p.add_argument("--cv", default="cv_base.md",
                    help="Archivo con tu experiencia real (fuente de verdad del agente).")
+    p.add_argument("--profile-dir", default="",
+                   help="Carpeta del perfil (contacto.app.json, contacto.secret.json, "
+                        "cv_base.md). Si se indica, los datos de contacto se leen de ahí.")
+    p.add_argument("--contact", default=None,
+                   help="Archivo JSON de contacto de respaldo (por defecto: "
+                        "contacto.secret.json junto a agent.py). Los datos guardados "
+                        "desde la app en contacto.app.json tienen prioridad.")
     p.add_argument("--db", required=True,
                    help="OBLIGATORIO. Ruta a la base SQLite con las ofertas.")
     p.add_argument("--table", default="jobs",
                    help="Tabla de la base de datos donde están las ofertas.")
     p.add_argument("--query",
                    help="Consulta SQL personalizada; reemplaza a --table (para filtrar filas).")
+    p.add_argument("--ids", nargs="+", default=None,
+                   help="Identificadores concretos a procesar (se filtra por --id-col).")
 
     # Nombres de columnas (solo se usan para nombrar los archivos de salida)
     p.add_argument("--id-col", default="id",
@@ -1118,11 +1215,23 @@ def main():
                    help="Formatos de salida separados por coma: md, html, pdf. "
                         "html se abre en el navegador (Ctrl+P -> PDF); pdf requiere WeasyPrint.")
     p.add_argument("--overwrite", action="store_true",
-                   help="Si se incluye, regenera CVs que ya existen. Si no, los omite.")
+                   help="Si se incluye, sobrescribe el CV existente (sin sufijo de versión). "
+                        "Si no, los omite salvo que uses --new-version.")
+    p.add_argument("--new-version", action="store_true",
+                   help="Si ya existe un CV para la oferta, crea una nueva versión con "
+                        "sufijo _vN (p. ej. cv_ID_titulo_v2.md) conservando las anteriores.")
     args = p.parse_args()
 
     # ---- 2. CARGA Y VALIDACIÓN DEL CV BASE --------------------------------
-    base_cv = Path(args.cv).read_text(encoding="utf-8")
+    base_dir = Path(args.profile_dir).resolve() if args.profile_dir else Path(__file__).resolve().parent
+    secret_contact = Path(args.contact).resolve() if args.contact else None
+    contact = perfil_store.resolve_contact(base_dir, secret_path=secret_contact)
+    contact_header = perfil_store.build_contact_header(contact)
+
+    cv_path = Path(args.cv)
+    if args.profile_dir and args.cv == "cv_base.md" and not cv_path.is_absolute():
+        cv_path = base_dir / "cv_base.md"
+    base_cv = cv_path.read_text(encoding="utf-8")
 
     # Seguro anti-invención: si quedan marcas [CONFIRMAR ...] (cifras sin validar),
     # el programa se detiene para que no lleguen a un CV real.
@@ -1157,13 +1266,25 @@ def main():
     ok = failed = skipped = 0
 
     # ---- 4. BUCLE PRINCIPAL: UNA OFERTA = UN CV ---------------------------
-    for idx, row in enumerate(fetch_rows(args.db, args.table, args.query), start=1):
+    if args.ids:
+        ids = list(dict.fromkeys(str(i) for i in args.ids))
+        placeholders = ",".join("?" for _ in ids)
+        query = f'SELECT * FROM "{args.table}" WHERE "{args.id_col}" IN ({placeholders})'
+        rows_iter = fetch_rows(args.db, args.table, query, tuple(ids))
+    else:
+        rows_iter = fetch_rows(args.db, args.table, args.query)
+
+    for idx, row in enumerate(rows_iter, start=1):
         job_id = row.get(args.id_col, idx)   # si no existe la columna id, usa el nº de fila
         title = row.get(args.title_col, "")
-        path = out_dir / f"cv_{job_id}_{slugify(title)}.md"
+        if args.new_version:
+            path = out_dir / f"{next_version_stem(out_dir, job_id, title)}.md"
+        else:
+            path = out_dir / f"cv_{job_id}_{slugify(title)}.md"
 
-        # Reanudación: si el archivo ya existe y no pediste --overwrite, se salta.
-        if path.exists() and not args.overwrite:
+        # Reanudación: si el archivo ya existe, se salta salvo --overwrite
+        # (o --new-version, que ya eligió un nombre de versión nuevo).
+        if not args.new_version and path.exists() and not args.overwrite:
             print(f"[{idx}] omitido (ya existe): {path.name}")
             skipped += 1
             continue
@@ -1191,8 +1312,8 @@ def main():
             # a veces lo escribe como subtítulo aunque el prompt lo prohíbe).
             body = render.normalize_achievements(result["cv_body"])
 
-            # Cabecera de contacto (fija) + cuerpo generado por el LLM.
-            content = CONTACT_HEADER + "\n" + body + "\n"
+            # Cabecera de contacto (resuelta app -> secreto) + cuerpo generado por el LLM.
+            content = contact_header + "\n" + body + "\n"
 
             # Si tras los reintentos el auditor aún ve problemas, se deja un
             # comentario HTML al final del archivo para que lo revises a mano.

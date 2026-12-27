@@ -31,7 +31,7 @@ flowchart LR
 1. **Buscar y guardar** (`linkedin_scraper.py`): recorre ofertas públicas sin
    credenciales y las guarda de forma incremental en SQLite, CSV y JSON.
 2. **Adaptar** (`agent.py`): por cada oferta, el redactor analiza el cargo y
-   reescribe el CV usando solo la experiencia real de `cv_base.md`.
+   reescribe el CV usando solo la experiencia real del `cv_base.md` del perfil activo.
 3. **Auditar y corregir** (`agent.py`): un segundo modelo compara el CV con el
    CV base, marca problemas y devuelve el borrador al redactor.
 4. **Revisar y exportar** (`app.py`): compara oferta y CV lado a lado y permite
@@ -187,11 +187,12 @@ También hay un ejemplo con parámetros explícitos en `ejemplo_scraper.sh`.
 
 El agente lee las ofertas desde SQLite y, **por cada fila**, genera un CV en
 Markdown adaptado a esa oferta. El CV se construye **solo con la experiencia
-real** definida en `cv_base.md`, que es la única fuente de verdad.
+real** definida en el `cv_base.md` del perfil activo (`perfiles/<id>/cv_base.md`), que
+es la única fuente de verdad.
 
 ### El CV base
 
-`cv_base.md` contiene cargos, fechas, empresas, logros, formación, tecnologías
+`perfiles/<id>/cv_base.md` contiene cargos, fechas, empresas, logros, formación, tecnologías
 e idiomas. El agente puede reordenar, priorizar, reformular y omitir, pero no
 inventar. Si el archivo conserva marcas `[CONFIRMAR ...]`, el programa se detiene
 antes de generar nada.
@@ -202,6 +203,8 @@ Las reglas de redacción exigen:
 - Cada experiencia con **empresa, puesto, descripción breve y logros**.
 - Logros narrados como **Reto → Acción → Resultado**.
 - Orden cronológico inverso, mismo idioma que la oferta y unas dos páginas.
+- Todo el CV en **primera persona** (p. ej. "Implementé", "Gestioné"), aunque el
+  CV base esté redactado en tercera persona.
 - Sin tablas, imágenes ni niveles de dominio no respaldados.
 
 ### Dos modelos: redactor y auditor
@@ -332,12 +335,15 @@ python agent.py --db empleos_santiago.db --table empleos \
 | `--contact` | `contacto.secret.json` | Datos de contacto; nunca se envían al LLM. |
 | `--table` | `jobs` | Tabla con las ofertas. |
 | `--query` | — | SQL propio que reemplaza a `--table`. |
+| `--ids` | — | Lista de identificadores concretos a procesar. |
 | `--id-col` | `id` | Columna identificadora para el nombre del archivo. |
 | `--title-col` | `title` | Columna con el cargo para el nombre del archivo. |
 | `--out` | `output` | Carpeta de salida. |
 | `--formats` | `md,html` | Formatos de salida: `md`, `html`, `pdf`. |
 | `--max-revisions` | `1` | Reescrituras permitidas si el auditor encuentra problemas. |
-| `--overwrite` | desactivado | Regenera CVs que ya existen. |
+| `--overwrite` | desactivado | Sobrescribe el CV base existente (sin sufijo de versión). |
+| `--new-version` | desactivado | Si ya existe un CV para la oferta, crea una versión nueva (`_v2`, `_v3`, …) y conserva las anteriores. |
+| `--profile-dir` | — | Carpeta del perfil desde donde leer contacto y CV base (la app lo pasa automáticamente). |
 | `--ollama-url` | `http://localhost:11434` | Dirección de Ollama. |
 | `--num-ctx` | `16384` | Contexto en tokens para Ollama. |
 
@@ -363,10 +369,35 @@ python app.py                 # también funciona con el Python del sistema
   filtros "solo con CV" / "ocultar sin CV", aviso `CV ✓` / `sin CV`, un tick
   **postulé** por oferta (se guarda en `postulaciones.json`) y orden por fecha de
   publicación (más recientes o más antiguas).
+- **Editar perfil / CV base** (`/perfil`): formulario para los datos de contacto
+  (se guardan en `contacto.app.json`, ignorado por Git) y editor de `cv_base.md`, ambos
+  por perfil.
+  Si un campo de contacto queda vacío, se completa desde `contacto.secret.json`;
+  `agent.py` usa esos datos para armar la cabecera real de los CVs.
+- **Acciones en la app**:
+  - **Buscar ofertas**: ejecuta `linkedin_scraper.py` con cantidad configurable
+    (por defecto **5**, máximo **100**) para Santiago de Chile y los términos
+    Ingeniero de Mejora Continua / Ingeniero de Proceso / Excelencia Operacional.
+  - **Generar CV seleccionados**: genera los CV de las ofertas marcadas con su
+    checkbox, usando Gemini Lite como redactor y Claude Haiku 5.5 como auditor.
+    Las ofertas que ya tienen CV se omiten; para regenerarlas hay que borrar sus
+    archivos de `output/`.
+  - Ambas tareas corren en segundo plano y muestran su estado en la barra lateral.
+  - La app carga automáticamente las claves de `.env` para lanzar estas tareas.
 - **Panel derecho**: dos columnas — *Oferta original* (empresa, ubicación,
   fechas, seniority, tipo de empleo, link; más responsabilidades, requisitos y
   descripción) y *CV generado* (Markdown renderizado, con el aviso del auditor
   destacado si lo hay).
+- **Perfiles de usuario**: cada perfil tiene su propio CV base, contacto, base de
+  empleos, postulaciones, CVs generados y configuración (palabras clave, ubicación,
+  límite y modelos). Hay un único perfil activo global; se crea/duplica/elimina y
+  se cambia desde **Configuración → Perfiles** (`/configuracion`). Sin autenticación:
+  cualquiera con acceso a la app puede cambiar de perfil. Los datos viven en
+  `perfiles/<id>/` (ignorado por Git) y el índice en `perfiles/perfiles.json`.
+- **Versiones de CV**: cada vez que generas un CV para una oferta que ya tenía uno,
+  se guarda una versión nueva (`cv_<id>_<slug>_v2.md`, `_v3`, …) sin borrar las
+  anteriores. El selector de versión en el panel del CV permite elegir cuál ver y
+  descargar; el botón **+ Nueva versión** regenera el CV de la oferta actual.
 - **Vistas del CV**: conmutador `Markdown` / `HTML`. La vista HTML usa el diseño
   de `render.py` (A4, una columna) y funciona con `.md` y `.docx`. Botones:
   *Abrir HTML ↗*, *Descargar HTML*, *PDF* (si WeasyPrint está instalado) y
@@ -378,11 +409,12 @@ python app.py                 # también funciona con el Python del sistema
 
 ### Parámetros de `app.py`
 
+Los datos (`db`, `output`, `postulaciones`) ya no se eligen por parámetro: se resuelven
+desde el **perfil activo** en `perfiles/perfiles.json`. `--db`, `--output` y
+`--applications` se aceptan por compatibilidad pero se ignoran.
+
 | Parámetro | Valor por defecto | Descripción |
 | :--- | :--- | :--- |
-| `--db` | `empleos_santiago.db` | Base SQLite con la tabla `empleos`. |
-| `--output` | `output` | Carpeta con los CVs generados. |
-| `--applications` | `postulaciones.json` junto a la BD | Archivo donde se guarda el tick de ofertas postuladas. |
 | `--host` | `127.0.0.1` | `0.0.0.0` para exponer en la red local. |
 | `--port` | `8000` | Puerto HTTP (si está ocupado se usa el siguiente libre). |
 | `--open` | `False` | Abre el navegador automáticamente. |
@@ -394,6 +426,13 @@ python app.py                 # también funciona con el Python del sistema
 | `GET /api/jobs?q=&only_cv=` | Lista de ofertas + estadísticas. |
 | `GET /api/job/<id>` | Oferta completa (metadatos, secciones, CVs, si hay PDF). |
 | `POST /api/apply` | Marca o desmarca una oferta como postulada (`{"id":"...","applied":true}`). |
+| `POST /api/scrape` | Lanza el scraper con `{"limit": 1..100}` (por defecto 5). |
+| `GET /api/scrape/status` | Estado, log reciente y total de ofertas tras la búsqueda. |
+| `POST /api/generate-cv` | Genera CV de las ofertas seleccionadas (`{"ids":["..."]}`); omite las que ya tienen CV. |
+| `GET /api/generate-cv/status` | Estado, log reciente, CV generados/omitidos/fallidos. |
+| `GET /api/perfil` | Datos de contacto resueltos (app → secreto) y contenido de `cv_base.md`. |
+| `POST /api/perfil/contacto` | Guarda los datos de contacto en `contacto.app.json`. |
+| `POST /api/perfil/cv-base` | Guarda el contenido de `cv_base.md`. |
 | `GET /api/cv/<id>/<archivo>` | El CV en texto crudo. |
 | `GET /api/cv/<id>/<archivo>?view=html` | El CV como documento HTML. |
 | `GET /api/cv/<id>/<archivo>?view=pdf` | El CV como PDF (requiere WeasyPrint). |
@@ -520,7 +559,7 @@ git archive --format=zip HEAD -o job_agent.zip
 |---|---|
 | Código (`.py`), `web/`, scripts y documentación | `venv/`, `.venv` |
 | `requirements.txt`, `.env.example` | `.env` (claves reales) |
-| `cv_base.md` (sin datos sensibles) | `contacto.secret.json` |
+| `perfiles/` (CV base, contacto, DB, output, logs) | `perfiles/` se ignora por contener datos personales |
 | `grafo_langgraph.png` / `.mmd` | `empleos*.db`, `empleos*.csv`, `empleos*.json` |
 | | `output/` (CVs generados) y `logs/` |
 | | `postulaciones.json` (estado de postulaciones) |
@@ -559,7 +598,7 @@ habituales:
 |---|---|
 | `linkedin_scraper.py` | Busca ofertas en LinkedIn y las guarda en SQLite/CSV/JSON. |
 | `agent.py` | Agente LangGraph: redactor + auditor, y bucle principal. |
-| `cv_base.md` | Experiencia real del candidato; única fuente de verdad. |
+| `perfiles/<id>/cv_base.md` | Experiencia real del candidato por perfil; única fuente de verdad. |
 | `app.py` + `web/index.html` | Visor local de ofertas y CVs, con exportación. |
 | `render.py` | Diseño del CV en HTML/PDF. |
 | `md2html.py` / `md2docx.py` | Conversores independientes a HTML y Word. |

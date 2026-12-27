@@ -41,7 +41,7 @@ Ollama.
 |---|---|
 | `linkedin_scraper.py` | Busca ofertas públicas en LinkedIn y las guarda en SQLite, CSV y JSON. |
 | `agent.py` | Todo el programa del agente: LLM, grafo, lectura de la base de datos y bucle principal. |
-| `cv_base.md` | Tu experiencia real. Es la **única fuente de verdad**: el agente no puede usar nada que no esté aquí. |
+| `perfiles/<id>/cv_base.md` | Experiencia real del perfil. Es la **única fuente de verdad**: el agente no puede usar nada que no esté aquí. |
 | `app.py` + `web/index.html` | Visor local que compara oferta original y CV generado, con exportación HTML/PDF. |
 | `render.py` | Convierte el CV en Markdown a HTML/PDF con diseño (una columna, compatible con ATS). Cambia `ACCENT` para otro color. |
 | `md2html.py` | Conversor independiente de Markdown o `.docx` a HTML autónomo. |
@@ -174,7 +174,14 @@ Descripción breve del rol y su responsabilidad general.
 
 - Orden cronológico inverso: primero el cargo más reciente.
 - Mismo idioma que la oferta, incluidos los títulos de sección.
+- Todo el CV en **primera persona** ("Implementé", "Gestioné", "Me encuentro"):
+  el redactor convierte a primera persona lo que en el CV base esté en tercera
+  persona, y el auditor marca cualquier resto de tercera persona para que se corrija.
 - Perfil Profesional de unas 200 palabras, con evidencia concreta para la oferta.
+- Formación Académica: cada título con título, institución y años; si el CV base
+  trae áreas, contenidos, cursos, proyectos, tesis o distinciones, se amplía con
+  1-3 viñetas breves debajo (los diplomados y cursos de formación complementaria
+  van dentro de esta misma sección).
 - Máximo aproximado de dos páginas, sin tablas, imágenes ni HTML.
 - Solo hechos del CV base; se permite reformular, priorizar y omitir, pero no
   inventar.
@@ -217,16 +224,19 @@ Descripción breve del rol y su responsabilidad general.
 | `--formats` | No | `md,html` | Formatos de salida: `md`, `html`, `pdf` (separados por coma). `html` se abre en el navegador y se guarda como PDF con Ctrl+P. `pdf` directo requiere WeasyPrint. |
 | `--temperature` | No | `0.3` | Creatividad del **redactor**: 0 literal, 1 muy creativo. Para CVs, 0.2 a 0.4. Claude 5.x no lo admite: se ignora. |
 | `--cv` | No | `cv_base.md` | Archivo con tu experiencia real. |
-| `--contact` | No | `contacto.secret.json` | JSON local con nombre, email, teléfono, LinkedIn, GitHub y ciudad (opcional). Se agrega **después** de la revisión y nunca se envía al LLM. |
+| `--contact` | No | `contacto.secret.json` | JSON local con nombre, email, teléfono, LinkedIn y ciudad; GitHub es opcional. Se agrega **después** de la revisión y nunca se envía al LLM. |
 | `--table` | No | `jobs` | Tabla con las ofertas. |
 | `--query` | No | , | SQL propio (reemplaza a `--table`); sirve para filtrar. |
 | `--id-col` | No | `id` | Columna para identificar la oferta en el nombre del archivo. |
 | `--title-col` | No | `title` | Columna con el cargo, también para el nombre del archivo. |
 | `--out` | No | `output` | Carpeta de salida. |
 | `--max-revisions` | No | `1` | Reescrituras permitidas si el auditor encuentra problemas. |
-| `--overwrite` | No | desactivado | Regenera CVs que ya existen. |
+| `--overwrite` | No | desactivado | Sobrescribe el CV base existente (sin sufijo de versión). |
+| `--new-version` | No | desactivado | Si ya existe un CV para la oferta, guarda una versión nueva (`_v2`, `_v3`, …) sin borrar las anteriores. |
+| `--profile-dir` | No | carpeta del script | Carpeta del perfil: lee `contacto.app.json`, `contacto.secret.json` y (por defecto) `cv_base.md` de ahí. |
 
 Otros ajustes (no son parámetros de la terminal):
+- **Perfiles**: la app web maneja perfiles en `perfiles/<id>/` (CV base, contacto, base SQLite, postulaciones, `output/` y `logs/`). El índice `perfiles/perfiles.json` guarda el perfil activo global y la configuración de cada uno (keywords/ubicación/límite de búsqueda y modelos de CV). Se gestionan desde **Configuración** (`/configuracion`); `agent.py` recibe `--profile-dir` para leer contacto y CV base del perfil. La primera vez que arranca la app, si encuentra los datos sueltos de la raíz, los migra automáticamente a un perfil.
 - Variables de entorno `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY` y `ANTHROPIC_API_KEY` (o `CLAUDE_API_KEY`): claves de cada proveedor. También puedes escribirla en `.env` (copia `.env.example`); ese archivo está ignorado por Git. El antiguo archivo `.venv` se sigue leyendo por compatibilidad, pero está obsoleto.
 - Archivo `contacto.secret.json` (ignorado por Git): tus datos de contacto. Ejemplo:
   ```json

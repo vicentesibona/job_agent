@@ -6,6 +6,7 @@ env/
 .env.*
 !.env.example
 contacto.secret.json
+contacto.app.json
 contacto*.json
 *secret*.json
 credentials*.json
@@ -32,6 +33,9 @@ __pycache__/
 empleos*.json
 postulaciones.json
 postulaciones.json.tmp
+
+# Perfiles de usuario (datos personales por perfil)
+perfiles/
 
 # Logs, temporales y bloqueos
 *.log
