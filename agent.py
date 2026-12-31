@@ -34,6 +34,7 @@ import os         # Acceso a variables de entorno (claves de los proveedores)
 import re         # Expresiones regulares: buscar/limpiar patrones dentro de textos
 import sqlite3    # Librería estándar para leer bases de datos SQLite
 import sys        # sys.exit() para terminar el programa con un mensaje de error
+import unicodedata  # Normalizar acentos al comparar tecnologías y equivalencias
 from pathlib import Path          # Manejo cómodo de rutas de archivos y carpetas
 from typing import List, TypedDict  # Tipos para describir la forma del "estado" del grafo
 
@@ -137,11 +138,25 @@ FLEXIBILIDAD CON REQUISITOS TÉCNICOS (equivalencias)
   oferta pide SageMaker → "Vertex AI (alternativa a SageMaker)".
 - Usa SOLO equivalentes que estén en el CV base. Nunca presentes la tecnología de la
   oferta como experiencia directa ni le asignes años o nivel de dominio.
+- PROHIBIDO usar "(alternativa a X)" en estos casos (son errores graves):
+  * X ya está mencionada en el CV base o es la misma tecnología que la real.
+    Mal: "SQL intermedio (alternativa a SQL)", "Power BI (alternativa a Power BI)",
+    "Excel (alternativa a Excel)".
+  * X es una categoría, área o frase genérica, no una herramienta concreta.
+    Mal: "Python básico (alternativa a herramientas de IA generativa)",
+    "Power BI (alternativa a análisis de datos)", "SQL (alternativa a conocimientos
+    de bases de datos)".
+  * La herramienta real y X no son equivalentes de la misma categoría/función.
+    Mal: "Python (alternativa a herramientas de IA generativa)",
+    "Excel (alternativa a SQL)", "Power Automate (alternativa a Power BI)".
+  Si la oferta pide algo que el CV base YA menciona, inclúyelo con su nombre real y su
+  nivel del CV base, SIN "(alternativa a ...)".
 - La palabra clave de la oferta aparece únicamente dentro de ese paréntesis (y, si
   aporta, una vez en el Perfil Profesional con la misma fórmula). En las viñetas de
   Experiencia usa siempre la herramienta real.
 - Si la oferta pide algo sin equivalente en el CV base, NO lo incluyas.
-- No satures: máximo 5-6 equivalencias, solo las más relevantes para la oferta.
+- No satures: máximo 5-6 equivalencias, solo las más relevantes para la oferta y
+  siempre entre herramientas concretas de la misma categoría.
 
 CONTENIDO (que no se vea plano)
 - Perfil Profesional: 2-3 párrafos cortos, ALREDEDOR DE 200 PALABRAS (entre 170 y 230).
@@ -264,11 +279,15 @@ NO marques como problema (están permitidos por las reglas de redacción):
 
 SÍ debes marcar: presentar la tecnología de la oferta como experiencia directa (ej. "5 años
 de AWS" si el CV base no lo respalda), equivalencias cuya tecnología real NO está en el CV
-base, cualquier nivel de dominio que el CV base no indique, y cualquier frase escrita en
-tercera persona ("él", "ella", o verbos conjugados en tercera persona como "Implementó",
-"Gestionó", "Trabajó", "Logró"). El CV completo debe estar en PRIMERA PERSONA; si
-encuentras tercera persona, indícalo como problema y pide reescribirlo en primera persona
-(ej. "Implementó" → "Implementé", "Se encuentra" → "Me encuentro").
+base, equivalencias donde la "alternativa a X" ya está en el CV base o es la misma
+tecnología (ej. "SQL (alternativa a SQL)"), equivalencias contra categorías/frases
+genéricas (ej. "Python (alternativa a herramientas de IA generativa)") o entre
+herramientas que no son de la misma categoría/función, cualquier nivel de dominio que el
+CV base no indique, y cualquier frase escrita en tercera persona ("él", "ella", o verbos
+conjugados en tercera persona como "Implementó", "Gestionó", "Trabajó", "Logró"). El CV
+completo debe estar en PRIMERA PERSONA; si encuentras tercera persona, indícalo como
+problema y pide reescribirlo en primera persona (ej. "Implementó" → "Implementé",
+"Se encuentra" → "Me encuentro").
 
 Responde EXCLUSIVAMENTE con JSON válido, sin texto extra:
 {"ok": true|false, "issues": ["problema 1", "problema 2"]}"""
@@ -789,6 +808,98 @@ def scrub_levels(cv_body: str, base_cv: str) -> str:
     return re.sub(r"[ \t]+([,.;:])", r"\1", re.sub(r"[ \t]{2,}", " ", cleaned))
 
 
+# --- Limpieza de equivalencias inválidas en Tecnologías ----------------------
+_ALT_PAREN_RE = re.compile(r"\s*\(\s*alternativa\s+a\s+([^)]*)\)", re.I)
+_TECH_STOPWORDS = {
+    "de", "del", "la", "el", "los", "las", "en", "y", "o", "u", "para", "con",
+    "un", "una", "unos", "unas", "al", "a", "e", "por", "como", "mediante",
+    "usando", "uso",
+}
+_TECH_LEVEL_WORDS = {
+    "avanzado", "avanzada", "intermedio", "intermedia", "basico", "basica",
+    "usuario", "nativo", "nativa", "experto", "experta", "alto", "alta", "medio",
+    "media", "ms", "microsoft", "advanced", "intermediate", "basic", "beginner",
+    "expert", "native", "user", "proficient",
+}
+# Palabras que indican que la "alternativa" es una categoría/frase genérica,
+# no una herramienta concreta.
+_GENERIC_ALIAS_TOKENS = {
+    "herramienta", "herramientas", "conocimiento", "conocimientos", "experiencia",
+    "manejo", "gestion", "analisis", "proceso", "procesos", "metodologia",
+    "metodologias", "lenguaje", "lenguajes", "software", "sistema", "sistemas",
+    "plataforma", "plataformas", "solucion", "soluciones", "aplicacion",
+    "aplicaciones", "concepto", "conceptos", "fundamento", "fundamentos",
+    "practica", "practicas", "principio", "principios", "competencia",
+    "competencias", "habilidad", "habilidades", "area", "areas", "tecnologia",
+    "tecnologias", "bases", "base", "datos",
+    "tool", "tools", "knowledge", "management", "analysis", "process", "processes",
+    "methodology", "methodologies", "language", "languages", "system", "systems",
+    "platform", "platforms", "solution", "solutions", "application",
+    "applications", "concept", "concepts", "fundamentals", "practice",
+    "practices", "principle", "principles", "competency", "competencies",
+    "skill", "skills", "area", "areas", "technology", "technologies",
+}
+
+
+def _norm_tech_text(text: str) -> str:
+    """Normaliza texto para comparar tecnologías (minúsculas, sin acentos)."""
+    raw = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode("ascii")
+    raw = raw.lower()
+    raw = re.sub(r"[^a-z0-9+#]+", " ", raw)
+    raw = re.sub(r"\bia\b", "inteligencia artificial", raw)
+    return re.sub(r"\s+", " ", raw).strip()
+
+
+def _is_invalid_equivalence(alias_raw: str, real_segment: str, base_tokens: set[str]) -> bool:
+    """True si "(alternativa a X)" es redundante, genérica o sin sentido."""
+    alias_n = _norm_tech_text(alias_raw)
+    if not alias_n:
+        return True
+    significant = [
+        tok for tok in alias_n.split()
+        if tok not in _TECH_STOPWORDS
+    ]
+    if not significant:
+        return True
+    if any(tok in _GENERIC_ALIAS_TOKENS for tok in significant):
+        return True
+    real_tokens = {
+        tok for tok in _norm_tech_text(real_segment).split()
+        if tok not in _TECH_STOPWORDS and tok not in _TECH_LEVEL_WORDS
+    }
+    # La "alternativa" es la misma tecnología (ej. SQL -> alternativa a SQL).
+    if real_tokens and set(significant).issubset(real_tokens):
+        return True
+    # La tecnología de la oferta ya está mencionada en el CV base (no es alternativa).
+    if all(tok in base_tokens for tok in significant):
+        return True
+    return False
+
+
+def scrub_equivalences(cv_body: str, base_cv: str) -> str:
+    """
+    Elimina anotaciones "(alternativa a X)" inválidas generadas por el LLM:
+      - X igual a la tecnología real: "SQL intermedio (alternativa a SQL)" -> "SQL intermedio"
+      - X ya presente en el CV base
+      - X es una categoría genérica: "Python (alternativa a herramientas de IA generativa)"
+        -> "Python"
+    Conserva las equivalencias válidas: "Power BI (alternativa a Tableau)".
+    """
+    base_tokens = set(_norm_tech_text(base_cv).split())
+
+    def repl(m):
+        alias = m.group(1).strip()
+        pre = cv_body[:m.start()]
+        real_segment = re.split(r"[·|\n;,\(\)]", pre)[-1]
+        if _is_invalid_equivalence(alias, real_segment, base_tokens):
+            return ""
+        return m.group(0)
+
+    cleaned = _ALT_PAREN_RE.sub(repl, cv_body)
+    cleaned = re.sub(r"[ \t]+([,.;:])", r"\1", cleaned)
+    return re.sub(r"[ \t]{2,}", " ", cleaned)
+
+
 def third_person_issues(cv_body: str) -> List[str]:
     """Avisa si el CV usa tercera persona; debe redactarse en primera persona."""
     found = [m.group(0) for m in _THIRD_PERSON_ES_RE.finditer(cv_body)]
@@ -948,6 +1059,7 @@ entrevista sin faltar jamás a la verdad.
                 "y Experiencia Laboral); no se guardó el archivo."
             )
         body = scrub_levels(body, state["base_cv"])        # quita "(Advanced)" no respaldados
+        body = scrub_equivalences(body, state["base_cv"])  # quita equivalencias inválidas/redundantes
         body = render.normalize_markdown(body)              # repara la estructura si el LLM la ignoró
         return {"cv_body": body, "attempts": state["attempts"] + 1}
 

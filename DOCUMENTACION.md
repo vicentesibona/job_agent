@@ -187,7 +187,10 @@ Descripción breve del rol y su responsabilidad general.
   inventar.
 - Sin niveles de dominio ("Advanced", "Expert") que el CV base no respalde.
 - Las tecnologías equivalentes se muestran como
-  `GCP (alternativa a AWS)`, nunca como experiencia directa.
+  `GCP (alternativa a AWS)`, nunca como experiencia directa. No se permiten
+  equivalencias redundantes o genéricas (p. ej. `SQL (alternativa a SQL)` o
+  `Python (alternativa a herramientas de IA generativa)`): el código las elimina
+  automáticamente y el auditor también las marca.
 
 ## 5. Referencia de funciones
 
